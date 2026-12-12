@@ -1,0 +1,79 @@
+name: e2e
+
+# Full install on a clean Ubuntu 24.04 runner, then tests against the
+# running system: tests/e2e (install, API, permissions, the agent protocol
+# through nginx with a fake agent, the update path) and tests/frontend
+# (Playwright on the SPA behind nginx).
+
+on:
+  push:
+    branches: [main, "feat/**", "fix/**", "test/**"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MANAGER_URL: https://manager.test
+  MANAGER_E2E_USER: admin
+  # throwaway runner: a fixed test password is fine
+  MANAGER_E2E_PASSWORD: E2e-Manager-2026!
+  MANAGER_E2E_STATE: /tmp/mm-e2e/state.json
+
+jobs:
+  install-and-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # The name instances use (--host), and the address (--ip)
+      - name: manager.test
+        run: echo "127.0.0.1 manager.test" | sudo tee -a /etc/hosts
+
+      - name: Install MADMIN Manager
+        run: |
+          sudo MADMIN_MANAGER_ADMIN_PASSWORD="$MANAGER_E2E_PASSWORD" bash scripts/setup-manager.sh \
+            -u "$MANAGER_E2E_USER" --host manager.test --ip 127.0.0.1 --ui-allow-any
+
+      - name: Turn DEBUG on (openapi.json lists the served routes)
+        run: |
+          sudo sed -i 's/^DEBUG=.*/DEBUG=true/' /opt/madmin-manager/backend/.env
+          sudo systemctl restart madmin-manager
+          for i in $(seq 60); do curl -sf http://127.0.0.1:8000/api/health >/dev/null && exit 0; sleep 2; done
+          exit 1
+
+      - name: Test tools
+        run: |
+          python3 -m venv /tmp/e2e
+          /tmp/e2e/bin/pip install -q pytest pytest-asyncio pytest-playwright cryptography "websockets>=14"
+          /tmp/e2e/bin/playwright install --with-deps chromium
+
+      - name: System, API, agent protocol (tests/e2e)
+        run: /tmp/e2e/bin/pytest -p no:cacheprovider -v tests/e2e
+
+      - name: Frontend (tests/frontend)
+        if: ${{ !cancelled() }}
+        run: /tmp/e2e/bin/pytest -p no:cacheprovider -v tests/frontend --browser chromium --screenshot only-on-failure --output /tmp/e2e-results
+
+      - name: Collect logs
+        if: ${{ failure() }}
+        run: |
+          mkdir -p /tmp/e2e-results/logs
+          sudo journalctl -u madmin-manager --no-pager | grep -v sqlalchemy.engine | tail -n 10000 > /tmp/e2e-results/logs/manager.log || true
+          sudo journalctl -b --no-pager -p warning -n 500 > /tmp/e2e-results/logs/warnings.log || true
+          sudo cp /var/log/nginx/error.log /tmp/e2e-results/logs/nginx-error.log || true
+          sudo cp /var/log/nginx/access.log /tmp/e2e-results/logs/nginx-access.log || true
+          sudo chmod -R a+r /tmp/e2e-results
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ failure() }}
+        with:
+          name: e2e-results
+          path: /tmp/e2e-results
+          retention-days: 7
