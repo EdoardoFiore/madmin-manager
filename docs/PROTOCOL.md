@@ -234,4 +234,4 @@ After `activate` and `retire`: `systemctl reload nginx && systemctl restart madm
 
 ## Licenses
 
-The token is `base64url(payload).base64url(ed25519 signature of the first part)`, with payload `{lid, iid, feature, iat, nbf, exp}` (exp = license_validity_days, by default 30). The manager renews it at 2/3 of its lifetime while the license is active. On the instance, a module whose manifest has `"license": {"feature": "..."}` is activated and loaded only with a valid token. An expired token never deactivates a module.
+The token is `base64url(payload).base64url(ed25519 signature of the first part)`, with payload `{lid, iid, feature, iat, nbf, exp}` (exp = license_validity_days, by default 30). The manager renews it once a third of its lifetime has passed, while the license is active, so a manager unreachable for up to two thirds of it costs no module. On the instance, a module whose manifest has `"license": {"feature": "..."}` is activated and loaded only with a valid token. An expired token never deactivates a module.

@@ -76,7 +76,10 @@ async def revoke(session, lic: License, operator: str) -> None:
 async def _renew_once() -> None:
     async with async_session_maker() as session:
         validity = (await get_system_settings(session)).license_validity_days
-        threshold = datetime.utcnow() + timedelta(days=validity / 3)
+        # Renewed once a third of the token's life has passed: a manager down
+        # for up to two thirds of it (20 days with the default 30) costs no
+        # licensed module (an expired token is not loaded at the next start)
+        threshold = datetime.utcnow() + timedelta(days=validity * 2 / 3)
         rows = (await session.execute(select(License).where(
             License.active == True,  # noqa: E712
             License.token_expires_at < threshold,
