@@ -8,6 +8,19 @@ All notable changes to MADMIN Manager. Versions follow [Semantic Versioning](htt
 
 Every block of work that is pushed bumps the version (`MANAGER_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. The manager is updated by rerunning `setup-manager.sh` from a checkout of the version (schema steps run at startup). The wire protocol has its own versioning (`docs/PROTOCOL.md`), the MADMIN instances theirs (MADMIN `CHANGELOG.md`).
 
+## [1.14.0] - 2026-12-12
+
+Support access only with the customer's consent, no restore from the manager. Needs MADMIN 2.44.0 on the instances for support (`support.ui.open` and `support.ssh.grant` at version 2): an older instance is refused with 409.
+
+### Changed
+- Support access needs the customer's consent, given in MADMIN (page Manager → Assistenza): UI and/or SSH for 1–24 hours, or «sempre consentita». The instance reports it with every state change; without it opening UI or SSH access is refused (409, before the 2FA code is checked) and a new UI link too. Under a consent the duration is cut to its end. When the customer withdraws or the consent ends, the instance removes the access and the manager closes the sessions and their tunnels.
+- The manager no longer restores backups: the restore button and `POST /api/backups/{id}/restore` are gone. The manager keeps the archives; the instance lists and downloads its own (`GET /agent/backups`, new) and restores them itself (MADMIN page Manager, `python -m core.manager restore`, `setup-madmin.sh --manager-restore latest`).
+
+### Added
+- Support requests: instance → Supporto → «Richiedi assistenza» (UI, SSH, reason). One open request per instance, valid 1 hour, shown on the instance as a banner until the customer allows or refuses it (or an operator cancels it). Supporto lists the open requests, the instance tab all of them.
+- Consent shown in the instance list and in the instance's Supporto tab ("fino alle HH:MM", "sempre", "non concesso", "richiesta in attesa").
+- Schema step 0012: `instance.support_consent_json`; new table `support_request`.
+
 ## [1.13.1] - 2026-12-12
 
 No change to the manager itself.
