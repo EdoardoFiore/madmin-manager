@@ -444,7 +444,7 @@ Steps:
 
 A remote upgrade through the manager is possible, in two ways. Neither needs anything on the instances beyond what Phases 0–1 already install, provided the points under "Kept open now" are respected.
 
-**A. Replacement.** The flow used today, with the manager doing everything except the VM: `backup.run` → an operator creates a new 26.04 instance → it enrolls with a token whose `external_ref` is the old instance's (already supported: same identity, backups and licenses) → `backup.restore` → the old VM is kept switched off for a few days. The rollback is switching the old VM back on. It depends on the restore tolerating an archive of the previous release, which it already does, and on the provisioning system being able to create the VM with the same addresses. As a rollout it handles a whole group with a canary step.
+**A. Replacement.** The flow used today, with the manager doing everything except the VM: `backup.run` → an operator creates a new 26.04 instance → it enrolls with a token whose `external_ref` is the old instance's (already supported: same identity, backups and licenses) → it restores its last backup from the manager (`setup-madmin.sh --manager-restore latest`, since 6.2 the restore runs on the instance) → the old VM is kept switched off for a few days. The rollback is switching the old VM back on. It depends on the restore tolerating an archive of the previous release, which it already does, and on the provisioning system being able to create the VM with the same addresses. As a rollout it handles a whole group with a canary step.
 
 **B. In place (`do-release-upgrade`).** Feasible as a later long command (`os.release_upgrade {"target": "26.04"}`, the target taken from a closed list), but it is the riskiest action in this document:
 
@@ -461,7 +461,7 @@ Sequence for B: bridge release installed and committed → preflight (disk space
 1. the manager runs `backup.run` and checks the archive arrived;
 2. it issues a single-use re-enroll token tied to the instance and shows the install command for the new VM;
 3. the operator creates the 26.04 VM, switches the old one off (same addresses) and runs the installer with the token;
-4. when the new instance connects with the same identity, the manager runs `backup.restore` with the archive of step 1, re-installs the licenses and shows the result;
+4. the installer restores the archive of step 1 (`--manager-restore latest`); when the new instance connects with the same identity, the manager re-installs the licenses and shows the result;
 5. the operator deletes the old VM after a few days. Until then, the rollback is switching it back on (its certificate was revoked by the re-enrollment, so it also needs a re-enroll token: the procedure offers one).
 
 The fleet view lists the instances still on the old OS, so the work can be planned by group. Path B is not built; it stays documented here in case replacement turns out to be impractical for some instance.
@@ -549,14 +549,15 @@ Decided 2026-12-12, after security doubts about the always-open control socket. 
 |---|---|---|
 | 6.0 | MADMIN: reboot of the machine from the panel (password, banner "reboot needed"), local confirmation of a kernel on trial without a manager. Manager: licenses renewed after a third of their life | MADMIN 2.42.0, Manager 1.13.0 |
 | 6.1 | Report + session channel instead of `/agent/ws` (docs/PROTOCOL.md) | Manager 1.13.0, MADMIN 2.43.0 |
-| 6.2 | Support only with the instance's consent (24 h at most, or "always allowed" set locally), support requests from the manager; no restore from the manager (the manager keeps backups, MADMIN restores, also from the CLI at reinstall) | |
+| 6.2 | Support only with the instance's consent (24 h at most, or "always allowed" set locally), support requests from the manager; no restore from the manager (the manager keeps backups, MADMIN restores, also from the CLI at reinstall) | Manager 1.14.0, MADMIN 2.44.0 |
 | 6.3 | Link modes: managed, presence only, disconnected (security updates from the old manager, `repo` certificate), standalone; no disconnection while a license is active | |
 | 6.4 | Signed release index (serial, expiry, sha256 and size of every file checked before root opens it, channel, security, fixes, support end); automatic security and end-of-support updates in night rings with a hold of at most 7 days; public or registered-only repository | |
 
 - [x] 6.0
 - [x] 6.1 Manager: `POST /agent/report` (one row per report: capabilities and facts by digest, state reconciled when it changes, Command table read only for instances with pending commands), `WSS /agent/session` (opened on `open_session`, closed when idle), online in memory, adaptive `next_in` (60 / 10 / 5 s), nginx rate limit per certificate, migration 0011, stats history in the reports, support forms open the session in advance. MADMIN: report loop with wake on results, unacknowledged results kept, session channel, rescue checks the status file's age.
 - [ ] 6.1 Test: compatibility check (`scripts/agent-compat-check.py`, rewritten), report cycle and latency, manager restart without a storm, load script (N certificates at 10k instances / 60 s, p95 and CPU of the worker).
-- [ ] 6.2
+- [x] 6.2 MADMIN: `policy.json` (consent 1–24 h, standing, refused requests; outside the configuration export), page Manager (link, support, backups on the manager) with banners for a request and an active consent, `support.ui.open`/`support.ssh.grant` version 2 refused without consent and clipped to its end, access ended when the consent ends, local restore (UI, `python -m core.manager restore`, `setup-madmin.sh --manager-restore`). Manager: consent kept from `state.support`, 409 before the 2FA code without it, sessions of a kind no longer allowed closed, support requests (one open per instance, 1 hour) in the answers, `GET /agent/backups`, restore removed, migration 0012.
+- [ ] 6.2 Test on the test server: no consent → 409; request → banner, refused / allowed; UI and SSH under consent; withdrawal closes the tunnels; local restore from the page and the CLI.
 - [ ] 6.3
 - [ ] 6.4
 

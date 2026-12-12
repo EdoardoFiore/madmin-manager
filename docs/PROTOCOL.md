@@ -33,6 +33,7 @@ Instances are updated after the manager and can stay on an older release for a l
 | `WSS /agent/session` | yes | session channel, opened only when an answer asks for it (support) |
 | `WSS /agent/tunnel/{conn_id}` | yes | one support tunnel (binary frames) |
 | `POST /agent/backups` | yes | backup upload (`X-Content-SHA256`, `X-Command-Id`, `X-Archive-Name`) |
+| `GET /agent/backups` | yes | this instance's backups, newest first: [{`id`, `created_at`, `size`, `sha256`, `origin`, `label`}] (for the local restore) |
 | `GET /agent/backups/{id}` | yes | backup download (only this instance's, `X-Content-SHA256`) |
 | `GET /agent/releases/{release_id}` | yes | a `.release` file the manager holds (`madmin.update`) |
 | `POST /agent/rescue` | yes | report of `madmin-rescue` (MADMIN down or not connected) → `{"action": null \| {id, action: restart \| rollback \| install, release_id?, sha256?}}` |
@@ -116,6 +117,7 @@ Answer (manager → agent, HTTP 200):
 | `commands` [{`id`, `name`, `args`, `operator`, `exp`, `timeout`?}] | to run (below) |
 | `want`? | `capabilities`: true, `facts`: true, `stats_detail`: {`hours`}: to put in the next report |
 | `open_session`? | true: open `WSS /agent/session` now |
+| `support_request`? | {`id`, `operator`, `reason`, `kinds` [`ui`\|`ssh`], `expires_at`}: an operator asks the customer for support access (below) |
 | `update_confirm`? | release id: the update being verified reached the manager |
 | `kernel_confirm`? | kernel release: the kernel on trial came up and reached the manager |
 | `ca_bundle`? | PEM, during a CA rotation, while the instance does not trust the new CA |
@@ -136,7 +138,9 @@ Refusals:
 
 ```json
 "state": {
-  "support": {"ui": ["mgr-..."], "ssh": {"open": true, "expires_at": 1730000000}},
+  "support": {"ui": ["mgr-..."], "ssh": {"open": true, "expires_at": 1730000000},
+              "consent": {"ui": true, "ssh": false, "until": 1730003600, "request_id": "..."},
+              "standing": {"ui": false, "ssh": false}, "rejected": ["<request id>"]},
   "licenses": ["<license id>"],
   "commands": {"running": ["<cmd id>"]},
   "ca": ["<sha256 of a trusted CA>"],
@@ -147,7 +151,7 @@ Refusals:
 }
 ```
 
-- `support`: open sessions the instance no longer has are closed as expired (not those opened in the last 2 minutes: the report may predate them).
+- `support`: open sessions the instance no longer has, or of a kind the customer no longer allows, are closed as expired (not those opened in the last 2 minutes: the report may predate them). `consent` and `standing` are stored on the instance (what the operators may open, see Support consent); an open request is closed as allowed when a consent names it (`request_id`) or covers its kinds, as rejected when its id is in `rejected`.
 - `licenses`: the licenses installed and valid now; an active license missing there gets a fresh token (unless an install is pending or finished in the last 2 minutes).
 - `commands.running`: the commands running now. Built in the same step as `results`: a command the agent received is in one of the two.
 - `ca`: the CAs the agent trusts, stored by the manager (readiness of a CA rotation).
@@ -210,16 +214,15 @@ The manager persists commands with these states: queued → sent → [running �
 
 - `exp` is the delivery deadline: the agent does not start a command after it (`expired`), and the manager marks a command not started by then as expired.
 - `timeout` is how long the execution may take. The agent lowers it to its own limit for that command, never raises it; without it the agent's limit applies.
-- A command listed in `state.commands.running` (or with progress) is running: from then on `exp` no longer applies, the manager waits for the result until the execution timeout plus 5 minutes (1 hour plus 5 minutes without a timeout), then fails it with `timeout`. Long commands (`backup.run`, `backup.restore`, the OS actions, `madmin.update`) report their steps in `progress`. The agent deduplicates by `id`: a repeat gets the cached result, never a second run. Commands that restart MADMIN keep their result on disk and report it again after the restart; `os.upgrade` sent again after a restart attaches to the job still running. Every command runs on the instance under an allowlist and Pydantic validation (unknown fields are rejected). Each command is written to the local audit log as `manager:<operator>`, method `MANAGER`, path `manager://<name>`.
+- A command listed in `state.commands.running` (or with progress) is running: from then on `exp` no longer applies, the manager waits for the result until the execution timeout plus 5 minutes (1 hour plus 5 minutes without a timeout), then fails it with `timeout`. Long commands (`backup.run`, the OS actions, `madmin.update`) report their steps in `progress`. The agent deduplicates by `id`: a repeat gets the cached result, never a second run. Commands that restart MADMIN keep their result on disk and report it again after the restart; `os.upgrade` sent again after a restart attaches to the job still running. Every command runs on the instance under an allowlist and Pydantic validation (unknown fields are rejected). Each command is written to the local audit log as `manager:<operator>`, method `MANAGER`, path `manager://<name>`.
 
-All the commands below are at version 1.
+All the commands below are at version 1, except `support.ui.open` and `support.ssh.grant` (version 2: only with the customer's consent, see Support consent). The manager refuses (409) these two to an agent that advertises version 1.
 
 | name | args | result |
 |---|---|---|
 | `agent.ping` | – | `pong` |
 | `inventory.refresh` | – | `facts` |
 | `backup.run` | – | `backup_id`, `size`, `sha256` (upload to `/agent/backups`) |
-| `backup.restore` | `backup_id` | `users_imported`, `warnings`, `restart` (persistent result) |
 | `support.ui.open` | `minutes` 5–1440, `username`? (new ticket) | `username`, `ticket`, `ticket_ttl`, `expires_at`, `login_path` |
 | `support.ui.close` | `username`? | `closed` [usernames] |
 | `support.ssh.grant` | `minutes` 5–1440 | `user`, `principal`, `expires_at` |
@@ -237,7 +240,20 @@ All the commands below are at version 1.
 | `os.autoupdate.set` | `time` `HH:MM`, `tz` (IANA), `randomize_minutes` 0–180 | `os_status.autoupdate` — the daily time of unattended-upgrades (`apt-daily-upgrade.timer` drop-in) |
 | `inventory.get` | `section` `packages`\|`python`\|`upgrades` | `section`, `digest`, `items`: packages [{name, version, arch, source, source_version}] (installed only, `source` = Debian source package), python [{name, version}] (the venv MADMIN runs in), upgrades [{name, arch, installed ("" = new package), candidate, security_version, security (installed by `os.upgrade security`), all (installed by `os.upgrade all`), origin `security`\|`mixed`\|`updates`, reason ""\|`phased`\|`held`\|`kept`, phased (percent), reboot}] — not audited |
 
-`support.ui.open` and `support.ssh.grant` go on the session channel. `support.ui.ticket` is reserved for the consented support access (next block).
+`support.ui.open` and `support.ssh.grant` go on the session channel.
+
+There is no restore command: the manager keeps the archives, it never writes a configuration on the instance. The restore runs on the instance (MADMIN page Manager, `python -m core.manager restore`, `setup-madmin.sh --manager-restore`), from `GET /agent/backups` and `GET /agent/backups/{id}`.
+
+### Support consent
+
+The customer decides, on the instance (MADMIN page Manager, superusers, password and 2FA again):
+
+- `consent`: UI and/or SSH for 1–24 hours (`SUPPORT_CONSENT_HOURS_MAX`), withdrawn at any time;
+- `standing`: UI and/or SSH allowed until changed ("sempre consentita").
+
+`protocol.support_allowance(state.support, kind)` gives, on both sides, until when a kind is allowed: infinity with `standing`, the consent's `until`, or nothing. Without it the manager refuses to open (409, before the operator's 2FA code is checked) and the agent refuses `support.ui.open` / `support.ssh.grant` (`precondition`). Under a consent the account and the SSH grant expire with it at the latest: the manager clips the minutes, the agent too. When the consent ends (expiry, withdrawal, a narrower consent) the agent removes the accounts and the grant of the kinds no longer allowed, closes the session channel if nothing is left, and reports at once; the manager closes the support sessions and their tunnels.
+
+An operator without consent sends a request (`POST /api/instances/{id}/support/requests`, one open per instance, valid `SUPPORT_REQUEST_TTL` = 1 hour). Every answer carries it as `support_request` (and `next_in` stays short) until it is closed: allowed, rejected, cancelled by an operator, expired. The agent shows it to its superusers (banner and page Manager) unless its id is in `state.support.rejected` (the last `SUPPORT_REJECTED_KEEP` refused); "Consenti" gives a consent with `request_id`.
 
 `manager.relocate` moves the instance to another address of the same manager. The agent checks that the address presents a certificate under the CA it already trusts and serves `/agent/ca.pem`, saves it as `manager_url_next` and answers. Its next report goes there: an answer from the new address makes it the `manager_url`; any failure before that drops it and the agent stays where it was. The old address must stay reachable until the move is confirmed.
 

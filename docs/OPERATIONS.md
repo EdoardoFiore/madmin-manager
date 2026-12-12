@@ -64,7 +64,7 @@ On the new VM (Ubuntu 24.04), as root, with a token from Enrollment (or `POST /a
 MADMIN_ADMIN_PASSWORD='...' bash scripts/setup-madmin.sh -u admin --manager-token-file /root/token
 ```
 
-A reinstall keeps the instance's identity with a re-enroll token (instance page → Token re-enroll), then restore its last backup from the manager. **A reinstall over SSH loses the SSH access until the backup is restored**: the fresh firewall admits no new inbound connection. Run it from the console, or rely on the restore through the manager (the instance connects outbound).
+A reinstall keeps the instance's identity with a re-enroll token (instance page → Token re-enroll); `--manager-restore latest` (or a backup id) makes the installer restore the last backup on the manager right after the enrollment. The manager never restores by itself: later the customer restores from the MADMIN page Manager, or root with `python -m core.manager restore --latest`. **A reinstall over SSH loses the SSH access until the backup is restored**: the fresh firewall admits no new inbound connection. Run it from the console, or use `--manager-restore` (the instance connects outbound).
 
 ### Releases and updates
 
@@ -130,7 +130,8 @@ The instance page shows a Rescue card (unit state, log, update journal) while `m
 
 1. TOTP: mandatory for superusers, set up at the first login (lost authenticator: another superuser resets it from Utenti, or as root `sudo -u madmin-manager /opt/madmin-manager/venv/bin/python -m core.auth reset-2fa <user>` from `/opt/madmin-manager/backend`).
 2. Supporto → Le mie chiavi SSH: add your public key (with a TOTP code); another superuser approves it (with their TOTP code) after checking the fingerprint with you on another channel (single superuser: `sudo -u madmin-manager /opt/madmin-manager/venv/bin/python -m manager.keys approve <user> <fingerprint>` from `/opt/madmin-manager/backend`). Every key change is mailed to all superusers: give every superuser an e-mail address. A new superuser, or one whose password or 2FA someone else reset, approves keys only after 24 h.
-3. Instance → Supporto → Accesso UI / Accesso SSH: duration (max 1 day), reason, your IP, a fresh TOTP code. Opening the form asks the instance for its session channel: it opens it at its next report (at most one report interval, 60 s by default; 10 s while the instance page is open), and the opening waits for it up to 75 s.
+3. The customer allows it in MADMIN (page Manager → Assistenza: 1–24 hours, or «sempre consentita»). Without consent the buttons are disabled: «Richiedi assistenza» sends a request the customer sees as a banner (valid 1 hour), allowed or refused there. Instance → Supporto shows the consent.
+4. Instance → Supporto → Accesso UI / Accesso SSH: duration (max 1 day, cut to the consent's end), reason, your IP, a fresh TOTP code. Opening the form asks the instance for its session channel: it opens it at its next report (at most one report interval, 60 s by default; 10 s while the instance page is open), and the opening waits for it up to 75 s.
 
 At most 4 open sessions per user. The sshd log of the instance names the user and the key fingerprint.
 
