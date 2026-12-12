@@ -8,6 +8,22 @@ All notable changes to MADMIN Manager. Versions follow [Semantic Versioning](htt
 
 Every block of work that is pushed bumps the version (`MANAGER_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. The manager is updated by rerunning `setup-manager.sh` from a checkout of the version (schema steps run at startup). The wire protocol has its own versioning (`docs/PROTOCOL.md`), the MADMIN instances theirs (MADMIN `CHANGELOG.md`).
 
+## [1.13.0] - 2026-12-12
+
+Protocol v1 rewritten in place (no manager was in production): **instances before MADMIN 2.43.0 no longer talk to this manager**. The MADMIN 1.5.x line moves to MADMIN 2 by replacing the VM; test instances enroll again.
+
+### Changed
+- No socket stays open between an instance and the manager. The always-open control WebSocket (`/agent/ws`, `hello`, `heartbeat`, events) is replaced by a report: the instance posts its state to `POST /agent/report` (mutual TLS, as before) every `next_in` seconds and gets the commands queued for it in the answer. `next_in` is the report interval (setting, 60 s) when nothing is going on, 10 s while the instance has commands queued or running, its page is open on the manager or a session is wanted, 5 s when the manager asks for data it lacks. See `docs/PROTOCOL.md`.
+- A report costs one row: capabilities and facts travel only when their digest changes, the state (support access, licenses, running commands, CAs, updater journal, kernel trial) is compared only when it changes (and every 10 minutes), the Command table is read only for instances with commands not finished. "Online" is in memory: the last report within three times its `next_in` (after a restart of the manager, instances are offline until their next report). nginx limits reports to 30 a minute per certificate.
+- Commands are only queued: they go in the answer to the next report, and one that the next report neither runs nor answers is sent again. Results come in the reports until acknowledged. No more events: what they carried is in the state of every report.
+- Support access and tunnels use a session channel (`WSS /agent/session`), opened by the instance only when an answer asks for it and closed by the manager when nothing has needed it for a minute. Opening a support form asks for it in advance; opening the access waits up to 75 s for it.
+- Instance page: the resource history comes from the reports (24 hours at 15-minute resolution, sent every 15 minutes); the minute-by-minute one is asked for with the next report and replaces it when it arrives. "Aggiorna dati" asks the instance for all its facts with its next report.
+- Settings, Agent delle istanze: "Heartbeat ogni" becomes "Report ogni" (`agent_report_interval`, schema step 0011).
+- `scripts/agent-compat-check.py` rewritten for the report and the session.
+
+### Fixed
+- Licenses: tokens are renewed once a third of their life has passed (was two thirds). A manager down for more than a third of the validity (10 days by default) left licensed modules unloaded at the next restart of MADMIN; now it takes 20 days.
+
 ## [1.12.4] - 2026-11-19
 
 ### Fixed
