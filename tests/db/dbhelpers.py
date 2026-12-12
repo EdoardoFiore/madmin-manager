@@ -5,12 +5,21 @@ from datetime import datetime, timedelta
 from urllib.parse import quote
 
 from cryptography import x509
+from sqlmodel import select
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from manager import pki
 from manager.models import AgentCertificate, Instance
+
+
+async def fresh(session, model, row_id):
+    """The row as the database has it now. Not expire_all(): that expires every
+    object of the session, and reading an attribute of one afterwards is a lazy
+    load, which AsyncSession refuses (MissingGreenlet)."""
+    stmt = select(model).where(model.id == row_id).execution_options(populate_existing=True)
+    return (await session.execute(stmt)).scalar_one()
 
 
 async def make_instance(session, **kw) -> Instance:

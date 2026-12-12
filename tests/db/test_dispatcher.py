@@ -5,18 +5,16 @@ are stored once; credentials never reach the table."""
 import json
 from datetime import datetime, timedelta
 
-from sqlmodel import select
 
 from manager.agents import dispatcher, protocol
 from manager.agents.registry import registry
 from manager.models import Command
 
-from dbhelpers import make_instance
+from dbhelpers import fresh, make_instance
 
 
 async def _cmd(session, cmd_id):
-    session.expire_all()
-    return (await session.execute(select(Command).where(Command.id == cmd_id))).scalar_one()
+    return await fresh(session, Command, cmd_id)
 
 
 async def test_queue_deliver_run_finish(session):

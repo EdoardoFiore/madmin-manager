@@ -6,13 +6,12 @@ import json
 
 import httpx
 import pytest
-from sqlmodel import select
 
 from manager.agents import dispatcher, protocol
 from manager.agents.registry import registry
 from manager.models import Command, Instance
 
-from dbhelpers import cert_headers, enrolled
+from dbhelpers import cert_headers, enrolled, fresh
 
 CAPS = {protocol.CMD_PING: 1, protocol.CMD_BACKUP_RUN: 1}
 FEATURES: list = []
@@ -53,8 +52,7 @@ async def post(client, pem, payload, verify="SUCCESS", raw=None):
 
 
 async def _instance(session, iid):
-    session.expire_all()
-    return (await session.execute(select(Instance).where(Instance.id == iid))).scalar_one()
+    return await fresh(session, Instance, iid)
 
 
 async def test_first_report_wants_lists_then_quiet(client, session, agent):
@@ -103,15 +101,13 @@ async def test_command_delivered_answered_acknowledged(client, session, agent):
     # Finished: the result is acknowledged and stored
     a = (await post(client, pem, body(inst, results=[{"id": cmd.id, "result": {"ok": True, "data": {"size": 1}}}]))).json()
     assert a["ack"] == {"results": [cmd.id]} and a["commands"] == []
-    session.expire_all()
-    row = (await session.execute(select(Command).where(Command.id == cmd.id))).scalar_one()
+    row = await fresh(session, Command, cmd.id)
     assert row.status == "done" and json.loads(row.result_json) == {"size": 1}
 
     # Sent again by an agent that missed the ack: acknowledged again, stored once
     a = (await post(client, pem, body(inst, results=[{"id": cmd.id, "result": {"ok": False}}]))).json()
     assert a["ack"] == {"results": [cmd.id]}
-    session.expire_all()
-    assert (await session.execute(select(Command).where(Command.id == cmd.id))).scalar_one().status == "done"
+    assert (await fresh(session, Command, cmd.id)).status == "done"
 
 
 async def test_watched_instance_reports_faster(client, agent):
