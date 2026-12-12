@@ -89,7 +89,7 @@ async def test_result_from_another_instance_is_ignored(session):
 
 async def test_ticket_is_redacted_before_storage(session):
     inst = await make_instance(session)
-    cmd = await dispatcher.queue_command(session, inst.id, protocol.CMD_SUPPORT_UI_TICKET, {"username": "s"})
+    cmd = await dispatcher.queue_command(session, inst.id, protocol.CMD_SUPPORT_UI_OPEN, {"username": "s"})
     await dispatcher.handle_result(inst.id, cmd.id, {"ok": True, "data": {"ticket": "s3cr3t-login-link", "username": "s"}})
     row = await _cmd(session, cmd.id)
     assert "s3cr3t" not in row.result_json and json.loads(row.result_json)["ticket"] == "***"

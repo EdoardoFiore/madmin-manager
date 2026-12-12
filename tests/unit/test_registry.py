@@ -171,9 +171,8 @@ def test_check_capability_refuses_what_the_agent_does_not_advertise(monkeypatch)
 
 
 def test_redact_removes_support_tickets():
-    for name in (protocol.CMD_SUPPORT_UI_OPEN, protocol.CMD_SUPPORT_UI_TICKET):
-        out = dispatcher._redact(name, {"ticket": "secret", "username": "support-x"})
-        assert out == {"ticket": "***", "username": "support-x"}
+    out = dispatcher._redact(protocol.CMD_SUPPORT_UI_OPEN, {"ticket": "secret", "username": "support-x"})
+    assert out == {"ticket": "***", "username": "support-x"}
     assert dispatcher._redact(protocol.CMD_PING, {"ticket": "kept"}) == {"ticket": "kept"}
 
 

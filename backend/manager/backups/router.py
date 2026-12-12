@@ -1,13 +1,16 @@
 """
 Instance backups (UI). Limited to the caller's scope: listing them needs
-scope.view; running, downloading, deleting and restoring need scope.manage.
+scope.view; running, downloading and deleting need scope.manage.
+
+The manager is an archive: it never restores. The instance's administrators
+restore from MADMIN (page Manager, or python -m core.manager restore), which
+fetches the archive from GET /agent/backups[/<id>] with its own certificate.
 """
 import os
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
@@ -75,28 +78,6 @@ async def remove(backup_id: str, session: AsyncSession = Depends(get_session),
     backup, _ = await _backup_or_404(session, backup_id, user)
     await delete_backup(session, backup)
     await session.commit()
-
-
-class RestoreRequest(BaseModel):
-    confirm_name: str = Field(max_length=100)
-    reason: str = Field(min_length=3, max_length=500)
-
-
-@router.post("/backups/{backup_id}/restore", status_code=202)
-async def restore(backup_id: str, body: RestoreRequest, session: AsyncSession = Depends(get_session),
-                  user: User = Depends(require_permission("scope.manage"))):
-    backup, instance = await _backup_or_404(session, backup_id, user)
-    if body.confirm_name != instance.name:
-        raise HTTPException(400, "Il nome di conferma non corrisponde al nome dell'istanza")
-    if instance.status != "active":
-        raise HTTPException(409, "Istanza non attiva")
-    check_capability(instance.id, protocol.CMD_BACKUP_RESTORE)
-    # Short TTL: a restore must not start hours later when the instance
-    # comes back online
-    cmd = await queue_command(session, instance.id, protocol.CMD_BACKUP_RESTORE,
-                              {"backup_id": backup.id}, operator=user.username,
-                              ttl=timedelta(minutes=30))
-    return {"command_id": cmd.id, "status": cmd.status}
 
 
 __all__ = ["router", "apply_retention"]

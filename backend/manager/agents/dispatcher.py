@@ -296,7 +296,7 @@ class _session_or:
 
 def _redact(name: str, data: dict) -> dict:
     """Credentials in results are returned to the operator who asked, never stored."""
-    if name in (protocol.CMD_SUPPORT_UI_OPEN, protocol.CMD_SUPPORT_UI_TICKET) and "ticket" in data:
+    if name == protocol.CMD_SUPPORT_UI_OPEN and "ticket" in data:
         data = {**data, "ticket": "***"}
     return data
 

@@ -63,7 +63,8 @@ RESULTS_BUDGET = 1024 * 1024
 #   stats_history          every STATS_HISTORY_INTERVAL: the last 24 hours, at most
 #                          STATS_HISTORY_POINTS points
 #   stats_detail           when wanted: the last `hours`, a point a minute (at most 240)
-#   state                  {support, licenses, commands {running}, ca, update, kernel}
+#   state                  {support, licenses, commands {running}, ca, update, kernel};
+#                          support: see "Support access" below
 #   results                [{id, result}]: finished commands, until acknowledged
 #   progress               [{id, progress}]: the last progress of running commands
 #
@@ -74,6 +75,8 @@ RESULTS_BUDGET = 1024 * 1024
 #   want                   {capabilities?: true, facts?: true, stats_detail?: {hours}}
 #   open_session           true: open WSS /agent/session now
 #   update_confirm?, kernel_confirm?, ca_bundle?
+#   support_request?       {id, operator, reason, kinds, expires_at}: an operator asks
+#                          for support access (see "Support access")
 #
 # Refusals: HTTP 403 {"code": "revoked"} (do not retry: wait for a new
 # enrollment) or {"code": "suspended"} (keep everything, retry after
@@ -119,9 +122,7 @@ CLOSE_SUPERSEDED = 4409   # a newer session of the same instance replaced this o
 CMD_PING = "agent.ping"
 CMD_INVENTORY = "inventory.refresh"
 CMD_BACKUP_RUN = "backup.run"
-CMD_BACKUP_RESTORE = "backup.restore"
 CMD_SUPPORT_UI_OPEN = "support.ui.open"
-CMD_SUPPORT_UI_TICKET = "support.ui.ticket"   # a login link for a support account the instance allowed
 CMD_SUPPORT_UI_CLOSE = "support.ui.close"
 CMD_SUPPORT_SSH_GRANT = "support.ssh.grant"
 CMD_SUPPORT_SSH_REVOKE = "support.ssh.revoke"
@@ -152,6 +153,29 @@ TUNNEL_TARGETS = ("ui", "ssh")
 SUPPORT_MINUTES_MIN = 5
 SUPPORT_MINUTES_MAX = 1440
 
+# --- Support access: the instance's customer allows it, the manager asks ---
+#
+# report.state.support:
+#   ui        [usernames]: support accounts open on the instance
+#   ssh       {open, expires_at}: the SSH grant
+#   consent   {ui, ssh, until, request_id?} or null: what the customer allowed,
+#             until (unix time, at most SUPPORT_CONSENT_HOURS_MAX ahead)
+#   standing  {ui, ssh}: allowed until the customer changes it ("sempre consentita")
+#   rejected  [request ids]: the last SUPPORT_REJECTED_KEEP requests refused
+#
+# answer.support_request {id, operator, reason, kinds, expires_at}: sent while
+# an operator's request is open (at most SUPPORT_REQUEST_TTL); the instance
+# shows it to its administrators, who allow (consent) or refuse it.
+#
+# support.ui.open and support.ssh.grant (version 2) are refused with
+# "precondition" when support_allowance() gives None for their kind; under a
+# consent the account or grant ends with it. The instance decides: the manager
+# checks the same rule first only to answer the operator.
+SUPPORT_KINDS = ("ui", "ssh")
+SUPPORT_CONSENT_HOURS_MAX = 24
+SUPPORT_REQUEST_TTL = 3600
+SUPPORT_REJECTED_KEEP = 20
+
 # --- Errors: {"ok": false, "error": {"code", "message"}} ---
 # The manager acts on the code only; the message is for the operator.
 ERR_UNSUPPORTED = "unsupported"     # command not implemented by this agent
@@ -175,6 +199,24 @@ CONFIG_LIMITS = {
 
 class ProtocolError(ValueError):
     pass
+
+
+def support_allowance(support: Any, kind: str, now: Optional[float] = None) -> Optional[float]:
+    """Until when (unix time) support access of `kind` may last according to
+    a report.state.support: inf with standing consent, the end of the consent,
+    or None when the customer has not allowed it."""
+    if not isinstance(support, dict) or kind not in SUPPORT_KINDS:
+        return None
+    standing = support.get("standing")
+    if isinstance(standing, dict) and standing.get(kind) is True:
+        return float("inf")
+    consent = support.get("consent")
+    if isinstance(consent, dict) and consent.get(kind) is True:
+        until = consent.get("until")
+        now = time.time() if now is None else now
+        if isinstance(until, (int, float)) and not isinstance(until, bool) and until > now:
+            return float(until)
+    return None
 
 
 def frame(type_: str, payload: Optional[Dict[str, Any]] = None, id_: Optional[str] = None) -> str:

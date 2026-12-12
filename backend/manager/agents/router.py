@@ -244,6 +244,19 @@ async def upload_backup(request: Request, agent=Depends(require_agent),
     return {"backup_id": backup_id}
 
 
+@router.get("/backups")
+async def list_backups(agent=Depends(require_agent), session: AsyncSession = Depends(get_session)):
+    """This instance's backups, newest first: what its administrators may
+    restore from MADMIN (the manager never restores)."""
+    instance, _ = agent
+    rows = (await session.execute(
+        select(Backup).where(Backup.instance_id == instance.id).order_by(Backup.created_at.desc()).limit(1000)
+    )).scalars().all()
+    return [{"id": b.id, "created_at": b.created_at.isoformat() + "Z", "size": b.size, "sha256": b.sha256,
+             "origin": b.trigger, "label": f"{b.trigger} · MADMIN {b.madmin_version}" if b.madmin_version else b.trigger}
+            for b in rows]
+
+
 @router.get("/backups/{backup_id}")
 async def download_backup(backup_id: str, agent=Depends(require_agent),
                           session: AsyncSession = Depends(get_session)):
