@@ -223,10 +223,10 @@ def test_suspended_keeps_everything(admin, second):
 
 def test_reports_are_rate_limited_per_certificate(agent, second):
     time.sleep(25)                              # the bucket refills (30 per minute)
-    statuses = [second.report()[0] for _ in range(16)]
+    statuses = [second.report(wait_429=False)[0] for _ in range(16)]
     assert 429 in statuses and statuses[0] == 200, statuses
     # another instance is not affected
-    assert agent.report()[0] == 200
+    assert agent.report(wait_429=False)[0] == 200
 
 
 def test_wrong_instance_id_in_the_body(second):

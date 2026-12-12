@@ -277,8 +277,12 @@ class FakeAgent:
     def facts_digest(self) -> str:
         return hashlib.sha256(json.dumps(self.facts, sort_keys=True).encode()).hexdigest()
 
-    def report(self, lists=False, **extra):
-        """One report; results stay until acknowledged. (status, answer)."""
+    def report(self, lists=False, wait_429=True, **extra):
+        """One report; results stay until acknowledged. (status, answer).
+
+        nginx allows 30 reports a minute per certificate (burst 10): a real
+        agent sends one every next_in >= 5 s, the tests faster. With wait_429
+        a 429 is waited out (the bucket gains one every 2 s) and sent again."""
         self.seq += 1
         body = {"v": 1, "instance_id": self.instance_id, "revision_min": 1, "revision_max": 1, "seq": self.seq,
                 "caps_digest": self.caps_digest, "facts_digest": self.facts_digest,
@@ -289,7 +293,11 @@ class FakeAgent:
         if lists:
             body.update(capabilities=self.CAPS, features=self.FEATURES, facts=self.facts)
         body.update(extra)
-        status, out, headers = self.post("/agent/report", body)
+        for _ in range(30):
+            status, out, headers = self.post("/agent/report", body)
+            if status != 429 or not wait_429:
+                break
+            time.sleep(2.2)
         if status == 200 and isinstance(out, dict):
             acked = set((out.get("ack") or {}).get("results") or [])
             self.results = [r for r in self.results if r["id"] not in acked]
