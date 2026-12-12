@@ -3,7 +3,8 @@ Agent endpoints (/agent/*), served by nginx on the agent port (:8443) only.
 
 Without a client certificate: GET /agent/ca.pem, POST /agent/enroll,
 POST /agent/register, GET /agent/register/<id> (with X-Request-Secret).
-Everything else requires the instance certificate (auth.py).
+Everything else requires the instance certificate (auth.py). The report and
+the session channel are in report.py.
 """
 import asyncio
 import hashlib
@@ -19,9 +20,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
-from starlette.websockets import WebSocketDisconnect
 
-from config import MANAGER_VERSION
 from core.auth.rate_limiter import login_rate_limiter
 from core.database import async_session_maker, get_session
 from core.http import get_client_ip
@@ -29,18 +28,16 @@ from core.http import get_client_ip
 from manager import pki
 from manager.enrollment import service as enrollment_service
 from manager.models import AgentCertificate, Backup, Command, EnrollmentToken, Instance
-from manager.instances.service import apply_facts, record_addresses, revoke_instance
-from manager.inventory import service as inventory_service
-from . import dispatcher, protocol
+from manager.instances.service import revoke_instance
+from . import protocol
 from .auth import authenticate
-from .reconcile import reconcile
-from .registry import AgentConnection, registry
+from .report import router as report_router
 
 logger = logging.getLogger("madmin_manager.agents")
 
 router = APIRouter(prefix="/agent", include_in_schema=False)
+router.include_router(report_router)
 
-_HELLO_TIMEOUT = 15
 MAX_BACKUP_SIZE = 2 * 1024 ** 3
 
 
@@ -309,243 +306,6 @@ async def download_release(release_id: str, agent=Depends(require_agent)):
     if path is None:
         raise HTTPException(404, "Release non trovata")
     return FileResponse(path, media_type="application/octet-stream")
-
-
-# --- Control channel ---
-
-# Abilities of this manager that are not commands (hello_ack.features)
-FEATURES: list = []
-
-
-def _capabilities(raw) -> dict:
-    """hello.capabilities: {command: version}; malformed entries are dropped."""
-    if not isinstance(raw, dict):
-        return {}
-    caps = {}
-    for name, version in list(raw.items())[:200]:
-        if isinstance(version, int) and not isinstance(version, bool) and version >= 1:
-            caps[str(name)[:50]] = version
-    return caps
-
-
-async def _handle_hello(ws: WebSocket, instance_id: str, source_ip: str) -> AgentConnection:
-    raw = await asyncio.wait_for(ws.receive_text(), _HELLO_TIMEOUT)
-    msg = protocol.parse(raw)
-    if msg["type"] != protocol.HELLO:
-        raise protocol.ProtocolError("first frame must be hello")
-    p = msg["payload"]
-    if p.get("instance_id") != instance_id:
-        raise protocol.ProtocolError("instance_id does not match the certificate")
-    revision = protocol.negotiate_revision(p.get("revision_min"), p.get("revision_max"))
-    if revision is None:
-        raise protocol.ProtocolError(
-            f"no common revision (agent {p.get('revision_min')!r}-{p.get('revision_max')!r}, "
-            f"manager {protocol.PROTOCOL_REVISION_MIN}-{protocol.PROTOCOL_REVISION})")
-    caps = _capabilities(p.get("capabilities"))
-    features = p.get("features") if isinstance(p.get("features"), list) else []
-    features = {str(f)[:50] for f in features[:200]}
-    facts = p.get("facts") if isinstance(p.get("facts"), dict) else None
-    async with async_session_maker() as session:
-        from core.settings.router import get_system_settings
-        settings = await get_system_settings(session)
-        config = {
-            "heartbeat_interval": settings.agent_heartbeat_interval,
-            "facts_interval": settings.agent_facts_interval,
-            "backoff_max": settings.agent_backoff_max,
-        }
-        instance = await session.get(Instance, instance_id)
-        instance.capabilities_json = json.dumps(caps, sort_keys=True)
-        instance.features_json = json.dumps(sorted(features))
-        instance.protocol = protocol.PROTOCOL_VERSION
-        instance.protocol_revision = revision
-        state = p.get("state") if isinstance(p.get("state"), dict) else {}
-        trusted = state.get("ca")
-        if isinstance(trusted, list):
-            instance.trusted_ca_json = json.dumps(sorted(str(f)[:64] for f in trusted[:10]))
-        update = state.get("update")
-        if isinstance(update, dict):
-            instance.update_json = json.dumps(update)[:8000]
-        instance.last_seen_at = datetime.utcnow()
-        if facts is not None:
-            apply_facts(instance, facts)
-        await record_addresses(session, instance, source_ip, facts)
-        session.add(instance)
-        await session.commit()
-        if facts is not None and protocol.CMD_INVENTORY_GET in caps:
-            # Queued now, sent with the pending commands once connected
-            await inventory_service.sections_announced(session, instance_id, facts.get("sections"))
-    ack = {
-        "instance_id": instance_id,
-        "server_time": int(datetime.utcnow().timestamp()),
-        "revision": revision,
-        "features": FEATURES,
-        "config": config,
-        "manager_version": MANAGER_VERSION,
-    }
-    bundle = pki.ca_bundle()   # during a CA rotation only
-    if bundle:
-        ack["ca_bundle"] = bundle
-    # An instance that reaches the manager after an update confirms it: the
-    # updater's health gate waits for this before committing
-    update = (p.get("state") or {}).get("update") if isinstance(p.get("state"), dict) else None
-    if isinstance(update, dict) and update.get("result") == "verifying" and update.get("release_id"):
-        ack["update_confirm"] = str(update["release_id"])[:80]
-        logger.info("Instance %s: update to %s confirmed", instance_id, ack["update_confirm"])
-    # Same for a kernel booted on trial: it came up and reached the manager
-    kernel = (p.get("state") or {}).get("kernel") if isinstance(p.get("state"), dict) else None
-    _notify_failures(instance.name, instance_id, update, kernel)
-    if isinstance(kernel, dict) and kernel.get("result") == "pending" and facts \
-            and kernel.get("kernel") and facts.get("kernel") == kernel.get("kernel"):
-        ack["kernel_confirm"] = str(kernel["kernel"])[:100]
-        logger.info("Instance %s: kernel %s confirmed", instance_id, ack["kernel_confirm"])
-    await ws.send_text(protocol.frame(protocol.HELLO_ACK, ack))
-    state = p.get("state") if isinstance(p.get("state"), dict) else {}
-    return AgentConnection(instance_id=instance_id, ws=ws, source_ip=source_ip,
-                           capabilities=caps, features=features, revision=revision, hello_state=state)
-
-
-def _notify_failures(name: str, instance_id: str, update, kernel) -> None:
-    """A failed update or kernel trial reported by the instance (once each)."""
-    from manager.notify import notify
-    if isinstance(update, dict) and update.get("result") in ("rolled_back", "failed"):
-        notify("update", f"{instance_id}:{update.get('update_id')}",
-               f"{name}: aggiornamento {'annullato' if update['result'] == 'rolled_back' else 'fallito'}",
-               f"L'aggiornamento di {name} a {update.get('release_id')} è terminato con {update['result']} "
-               f"(passo {update.get('step')}): {update.get('detail', '')}\nDettagli e log nella pagina dell'istanza.")
-    if isinstance(kernel, dict) and kernel.get("result") == "failed":
-        notify("kernel", f"{instance_id}:{kernel.get('started_at')}", f"{name}: kernel {kernel.get('kernel')} non adottato",
-               f"Il kernel {kernel.get('kernel')} provato su {name} non è stato confermato: {kernel.get('detail', '')}\n"
-               f"L'istanza usa di nuovo {kernel.get('previous')}.")
-
-
-def _numeric_stats(stats: dict) -> dict:
-    """heartbeat.stats are numbers (cpu_percent, mem_percent, disk_percent):
-    anything else is dropped, so an instance cannot put markup or bulk in
-    what the UI shows for it."""
-    return {str(k)[:40]: v for k, v in list(stats.items())[:20]
-            if isinstance(v, (int, float)) and not isinstance(v, bool)}
-
-
-async def _handle_heartbeat(conn: AgentConnection, payload: dict) -> None:
-    async with async_session_maker() as session:
-        instance = await session.get(Instance, conn.instance_id)
-        if instance is None:
-            return
-        instance.last_seen_at = datetime.utcnow()
-        stats = payload.get("stats")
-        if isinstance(stats, dict):
-            instance.stats_json = json.dumps(_numeric_stats(stats))
-        facts = payload.get("facts")
-        if isinstance(facts, dict):
-            apply_facts(instance, facts)
-            await record_addresses(session, instance, None, facts)
-        session.add(instance)
-        await session.commit()
-        if isinstance(facts, dict) and isinstance(facts.get("os_status"), dict):
-            _notify_failures(instance.name, conn.instance_id, None, facts["os_status"].get("kernel_trial"))
-        if isinstance(facts, dict) and conn.supports(protocol.CMD_INVENTORY_GET):
-            await inventory_service.sections_announced(session, conn.instance_id, facts.get("sections"))
-        if isinstance(facts, dict):
-            from manager.osactions.service import reconcile as autoupdate_reconcile
-            await autoupdate_reconcile(session, instance)
-
-
-async def _handle_event(conn: AgentConnection, payload: dict) -> None:
-    name = payload.get("name")
-    if name == protocol.EVENT_SUPPORT_EXPIRED:
-        from manager.support.service import on_instance_expired
-        await on_instance_expired(conn.instance_id, payload.get("data") or {})
-    elif name == protocol.EVENT_UPDATE_STATUS:
-        data = payload.get("data")
-        if isinstance(data, dict):
-            async with async_session_maker() as session:
-                instance = await session.get(Instance, conn.instance_id)
-                instance.update_json = json.dumps(data)[:8000]
-                session.add(instance)
-                await session.commit()
-            _notify_failures(instance.name, conn.instance_id, data, None)
-            logger.info("Instance %s: update %s %s", conn.instance_id, data.get("release_id"), data.get("result"))
-    elif name == protocol.EVENT_CA_UPDATED:
-        trusted = (payload.get("data") or {}).get("ca")
-        if isinstance(trusted, list):
-            async with async_session_maker() as session:
-                instance = await session.get(Instance, conn.instance_id)
-                instance.trusted_ca_json = json.dumps(sorted(str(f)[:64] for f in trusted[:10]))
-                session.add(instance)
-                await session.commit()
-    else:
-        # A newer agent may send events this manager does not know
-        logger.info("Instance %s: ignored event %r", conn.instance_id, str(name)[:50])
-
-
-async def _writer(conn: AgentConnection) -> None:
-    while True:
-        await conn.ws.send_text(await conn.outbox.get())
-
-
-@router.websocket("/ws")
-async def control_channel(ws: WebSocket):
-    source_ip = get_client_ip(ws)
-    async with async_session_maker() as session:
-        found = await authenticate(session, ws, allow_suspended=True)
-    await ws.accept()
-    if found is None:
-        # Accepted then closed, so the agent sees the code and stops retrying
-        await ws.close(code=protocol.CLOSE_REVOKED, reason="revoked")
-        return
-    instance, _ = found
-    if instance.status == "suspended":
-        # The agent keeps its identity and access and comes back in 15 minutes
-        await ws.close(code=protocol.CLOSE_SUSPENDED, reason="suspended")
-        return
-    try:
-        conn = await _handle_hello(ws, instance.id, source_ip)
-    except (protocol.ProtocolError, asyncio.TimeoutError, ValueError) as e:
-        logger.warning("Instance %s: bad hello (%s)", instance.id, e)
-        await ws.close(code=protocol.CLOSE_PROTOCOL, reason=str(e)[:100])
-        return
-    except WebSocketDisconnect:
-        return
-
-    await registry.register(conn)
-    writer = asyncio.create_task(_writer(conn))
-    logger.info("Instance %s (%s) connected from %s", instance.name, instance.id, source_ip)
-    try:
-        await dispatcher.resend_pending(instance.id)
-        try:
-            await reconcile(instance.id, conn.hello_state)
-            from manager.osactions.service import reconcile as autoupdate_reconcile
-            async with async_session_maker() as session:
-                current = await session.get(Instance, instance.id)
-                await autoupdate_reconcile(session, current)
-        except Exception:
-            logger.exception("Instance %s: state not reconciled", instance.id)
-        while True:
-            raw = await ws.receive_text()
-            try:
-                msg = protocol.parse(raw)
-            except protocol.ProtocolError as e:
-                logger.warning("Instance %s: bad frame (%s)", instance.id, e)
-                continue  # one bad frame does not drop the connection
-            try:
-                if msg["type"] == protocol.HEARTBEAT:
-                    await _handle_heartbeat(conn, msg["payload"])
-                elif msg["type"] == protocol.CMD_RESULT:
-                    await dispatcher.handle_result(instance.id, msg["id"], msg["payload"])
-                elif msg["type"] == protocol.CMD_PROGRESS:
-                    await dispatcher.handle_progress(instance.id, msg["id"], msg["payload"])
-                elif msg["type"] == protocol.EVENT:
-                    await _handle_event(conn, msg["payload"])
-                else:
-                    logger.debug("Instance %s: ignored frame %s", instance.id, msg["type"])
-            except Exception:
-                logger.exception("Instance %s: error handling %s", instance.id, msg["type"])
-    except WebSocketDisconnect:
-        pass
-    finally:
-        writer.cancel()
-        registry.unregister(conn)
-        logger.info("Instance %s disconnected", instance.id)
 
 
 @router.websocket("/tunnel/{conn_id}")

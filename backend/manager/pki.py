@@ -15,7 +15,7 @@ CA rotation (rotate-ca), in three steps, none of which cuts an instance off:
 
     prepare   ca_next.pem / ca_next.key.enc and ca_next_cross.pem (the next CA's
               key and subject, issued by the current CA). The manager offers both
-              in hello_ack and in the renewal answer; an agent trusts the next CA
+              in the answer to a report and in the renewal answer; an agent trusts the next CA
               only because the current one vouches for it. Nothing else changes.
     activate  once every instance reports the next CA: it becomes ca.pem (new
               agent certificates, new server certificate, new tokens), the old
@@ -327,7 +327,7 @@ def next_ca_fingerprint() -> Optional[str]:
 
 
 def ca_bundle() -> Optional[str]:
-    """What hello_ack and the renewal answer offer during a rotation: the CA
+    """What the report answer and the renewal answer offer during a rotation: the CA
     to add and its cross certificate from a CA the instance trusts."""
     stage = rotation_stage()
     if stage == "prepared":

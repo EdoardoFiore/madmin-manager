@@ -81,7 +81,7 @@ _expected: Dict[str, datetime] = {}          # instance -> an upgrade finished, 
 
 def expect_change(instance_id: str) -> None:
     """An upgrade finished on the instance: its packages are about to change
-    (they arrive with the next facts, within a heartbeat)."""
+    (they arrive with the next facts, within a report or two)."""
     _expected[instance_id] = datetime.utcnow()
 
 

@@ -5,9 +5,9 @@ Everything is limited to the caller's scope (manager.scope): an instance out of
 it answers 404. Revoking and deleting instances, and the groups themselves,
 are manager operations (superuser, rw).
 """
-import asyncio
 import json
-from datetime import datetime, timedelta
+import time
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -22,14 +22,14 @@ from core.database import get_session
 from core.settings.router import get_system_settings
 
 from manager.agents import protocol
-from manager.agents.dispatcher import check_capability, queue_command, run_command, send_ephemeral
+from manager.agents.dispatcher import check_capability, queue_command
 from manager.agents.registry import registry
 from manager.models import (AgentCertificate, Backup, Command, EnrollmentRequest, EnrollmentToken, Finding,
                         Instance, InstanceAddress, InstanceGroup, InstanceInventory, InventoryChange, License,
                         SupportSession)
 from manager import groups as manager_groups, scope
 from manager.registration import check_external_ref, check_labels, instance_by_ref
-from .service import apply_facts, clone_suspects, resume_instance, revoke_instance, suspend_instance
+from .service import clone_suspects, resume_instance, revoke_instance, suspend_instance
 
 router = APIRouter(prefix="/api", tags=["Instances"])
 
@@ -244,6 +244,8 @@ async def list_instances(
 async def get_instance(instance_id: str, session: AsyncSession = Depends(get_session),
                        user: User = Depends(require_permission("scope.view"))):
     instance = await get_instance_or_404(session, instance_id, user)
+    # Someone is looking at it: its reports come more often for a while
+    registry.watch(instance.id)
     out = instance_out(instance, detail=True)
     # Other instances with the same machine-id may belong to anyone: manager only
     out["clone_suspects"] = await clone_suspects(session, instance) if user.has_permission("manager.view") else []
@@ -311,19 +313,48 @@ async def update_instance(instance_id: str, body: InstanceUpdate,
 @router.post("/instances/{instance_id}/refresh")
 async def refresh_instance(instance_id: str, session: AsyncSession = Depends(get_session),
                            user: User = Depends(require_permission("scope.manage"))):
-    # Sends a command to the instance: not for read-only users
+    """The instance sends all its facts with its next report. Not for
+    read-only users: it makes the instance collect them now."""
     instance = await get_instance_or_404(session, instance_id, user)
-    data = await run_command(session, instance.id, protocol.CMD_INVENTORY, {}, operator=user.username)
-    if isinstance(data.get("facts"), dict):
-        apply_facts(instance, data["facts"])
-        from .service import record_addresses
-        await record_addresses(session, instance, None, data["facts"])
-        session.add(instance)
-        await session.commit()
-    return instance_out(instance, detail=True)
+    if not registry.is_online(instance.id):
+        raise HTTPException(409, "Istanza non connessa")
+    registry.watch(instance.id)
+    registry.want(instance.id, protocol.WANT_FACTS)
+    return {"requested": True, "eta": _eta(instance.id) + 10}
 
 
-STATS_TIMEOUT = 20
+def _eta(instance_id: str) -> int:
+    """Seconds until the instance's next report (0 when unknown or late)."""
+    st = registry.known(instance_id)
+    if st is None or not st.last_report:
+        return 0
+    return max(0, int(st.next_in - (time.monotonic() - st.last_report)))
+
+
+# A fine history from a report is shown for this long, then asked again
+DETAIL_FRESH = 90
+
+
+def _after(stamp: str, cutoff: datetime) -> bool:
+    try:
+        t = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if t.tzinfo is not None:
+        t = t.astimezone(timezone.utc).replace(tzinfo=None)
+    return t >= cutoff
+
+
+def _trim(history: dict, hours: int) -> dict:
+    """The coarse 24-hour history cut to the last `hours`."""
+    cutoff = datetime.utcnow() - timedelta(hours=hours)
+
+    def cut(series: dict, keys) -> dict:
+        idx = [n for n, t in enumerate(series.get("t") or []) if _after(t, cutoff)]
+        return {**series, "t": [series["t"][n] for n in idx], **{k: [series[k][n] for n in idx] for k in keys}}
+
+    return {"hours": hours, "system": cut(history.get("system") or {"t": []}, ("cpu", "ram", "disk")),
+            "network": {name: cut(s, ("rx", "tx")) for name, s in (history.get("network") or {}).items()}}
 
 
 @router.get("/instances/{instance_id}/stats")
@@ -331,29 +362,29 @@ async def stats_history(instance_id: str, hours: int = Query(default=1, ge=1, le
                         session: AsyncSession = Depends(get_session),
                         user: User = Depends(require_permission("scope.view"))):
     """
-    CPU, RAM, disk and per-interface traffic of the last `hours`, asked to the
-    instance (it keeps 24 hours, one sample a minute). Read only and not stored:
-    an ephemeral command, so opening the page does not fill the command log.
-    When the history cannot be had, `available` is false and `reason` says why
-    (offline | unsupported | timeout | error) for the page to explain.
+    CPU, RAM, disk and per-interface traffic of the last `hours`. Every report
+    of the last 15 minutes carries a coarse 24-hour history (stored); the fine
+    one (a point a minute) is asked for with the next report and kept in memory
+    only. Until it comes the coarse one is returned with `coarse` and
+    `refresh_in` (seconds), for the page to ask again. When there is nothing
+    to show, `available` is false and `reason` says why (offline | pending).
     """
     instance = await get_instance_or_404(session, instance_id, user)
-    conn = registry.get(instance.id)
-    if conn is None:
+    registry.watch(instance.id)
+    st = registry.get(instance.id)
+    detail = st.stats_detail if st is not None else None
+    if detail is not None and detail[1] == hours and time.monotonic() - detail[0] < DETAIL_FRESH:
+        return {"available": True, **detail[2]}
+    refresh_in = None
+    if st is not None:
+        registry.want(instance.id, protocol.WANT_STATS_DETAIL, {"hours": hours})
+        refresh_in = min(70, _eta(instance.id) + 8)
+    coarse = _json(instance.stats_history_json, {})
+    if (coarse.get("system") or {}).get("t"):
+        return {"available": True, "coarse": True, "refresh_in": refresh_in, **_trim(coarse, hours)}
+    if st is None:
         return {"available": False, "reason": "offline"}
-    if protocol.CMD_STATS_HISTORY not in conn.capabilities:
-        return {"available": False, "reason": "unsupported"}
-    try:
-        fut = await send_ephemeral(instance.id, protocol.CMD_STATS_HISTORY, {"hours": hours},
-                                   operator=user.username, ttl=STATS_TIMEOUT)
-        result = await asyncio.wait_for(fut, STATS_TIMEOUT)
-    except ConnectionError:
-        return {"available": False, "reason": "offline"}
-    except asyncio.TimeoutError:
-        return {"available": False, "reason": "timeout"}
-    if not result.get("ok"):
-        return {"available": False, "reason": "error", "error": protocol.error_parts(result)[1][:300]}
-    return {"available": True, **(result.get("data") or {})}
+    return {"available": False, "reason": "pending", "refresh_in": refresh_in}
 
 
 @router.post("/instances/{instance_id}/revoke")

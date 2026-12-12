@@ -9,8 +9,8 @@ only, so the headers cannot be forged from outside.
 
 The certificate must also be one we issued and did not revoke: one indexed
 lookup by sha256 fingerprint (revocation is immediate, no CRL). A suspended
-instance is recognised only where the caller allows it (control channel, to
-answer 4403; certificate renewal and unenroll, so a suspension does not let
+instance is recognised only where the caller allows it (report and session, to
+answer "suspended"; certificate renewal and unenroll, so a suspension does not let
 the identity expire).
 """
 from typing import Optional, Tuple

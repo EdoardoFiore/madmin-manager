@@ -65,6 +65,7 @@ The agent code is on `feat/hub-agent` in the MADMIN repository (21 commits ahead
 | 3 | Inventory and vulnerabilities | agent (via update) + manager | – |
 | 4 | OS actions: upgrade, reboot, kernel | agent (via update) + manager | Tested on throwaway instances |
 | 5 | Manager-only features | manager | Independent, can run in parallel with any phase |
+| 6 | No open socket, consented support, link modes, signed release index | manager + agent | Before the first deployment (protocol v1 rewritten in place) |
 
 Phases 0 and 1 block the deployment. From Phase 2 on, everything reaches the instances through the updater built in Phase 1.
 
@@ -539,6 +540,25 @@ Not adopted for now: a separate permission for support, notification of every op
 
 - [x] The same numbered migrations as 6.3 for the manager database (`backend/core/migrations/`, component `manager` in `schema_version`). `CLAUDE.md` updated.
 - [x] Backup and restore of the manager: `scripts/manager-backup.sh` (encrypted archive: database, `DATA_DIR`, `SECRET_KEY`) and `scripts/manager-restore.sh` (onto a freshly installed manager, through a staging database). Tested on the test manager: backup → uninstall → fresh install → restore (schema step 0001 applied to the old database) → the instance reconnected by itself. A restore onto a *second* machine is the same procedure with the same address.
+
+## 10b. Phase 6 — No open socket, consented support, link modes, signed index
+
+Decided 2026-12-12, after security doubts about the always-open control socket. The socket itself was not the risk: the manager's authority was (root SSH and a hidden superuser without the customer's consent, restore of archives the manager can build). No manager was in production, so protocol v1 is rewritten in place instead of adding a revision. Plan: `~/.claude/plans/` (session of 2026-12-12); summary:
+
+| Step | Content | Versions |
+|---|---|---|
+| 6.0 | MADMIN: reboot of the machine from the panel (password, banner "reboot needed"), local confirmation of a kernel on trial without a manager. Manager: licenses renewed after a third of their life | MADMIN 2.42.0, Manager 1.13.0 |
+| 6.1 | Report + session channel instead of `/agent/ws` (docs/PROTOCOL.md) | Manager 1.13.0, MADMIN 2.43.0 |
+| 6.2 | Support only with the instance's consent (24 h at most, or "always allowed" set locally), support requests from the manager; no restore from the manager (the manager keeps backups, MADMIN restores, also from the CLI at reinstall) | |
+| 6.3 | Link modes: managed, presence only, disconnected (security updates from the old manager, `repo` certificate), standalone; no disconnection while a license is active | |
+| 6.4 | Signed release index (serial, expiry, sha256 and size of every file checked before root opens it, channel, security, fixes, support end); automatic security and end-of-support updates in night rings with a hold of at most 7 days; public or registered-only repository | |
+
+- [x] 6.0
+- [x] 6.1 Manager: `POST /agent/report` (one row per report: capabilities and facts by digest, state reconciled when it changes, Command table read only for instances with pending commands), `WSS /agent/session` (opened on `open_session`, closed when idle), online in memory, adaptive `next_in` (60 / 10 / 5 s), nginx rate limit per certificate, migration 0011, stats history in the reports, support forms open the session in advance. MADMIN: report loop with wake on results, unacknowledged results kept, session channel, rescue checks the status file's age.
+- [ ] 6.1 Test: compatibility check (`scripts/agent-compat-check.py`, rewritten), report cycle and latency, manager restart without a storm, load script (N certificates at 10k instances / 60 s, p95 and CPU of the worker).
+- [ ] 6.2
+- [ ] 6.3
+- [ ] 6.4
 
 ## 11. Compatibility policy (from Phase 2 on)
 

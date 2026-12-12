@@ -66,6 +66,9 @@ async def update_settings(
     row.updated_at = datetime.utcnow().isoformat()
     session.add(row)
     await session.commit()
+    if any(k.startswith("agent_") for k in changes):
+        from manager.agents.report import invalidate_config
+        invalidate_config()
     if {"autoupdate_time", "autoupdate_tz", "autoupdate_randomize"} & set(changes):
         from manager.osactions.service import reconcile_all
         await reconcile_all(session)

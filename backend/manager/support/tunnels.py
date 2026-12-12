@@ -4,7 +4,8 @@ Support tunnels, manager side.
 Each open support session has a TCP listener on one port of the support
 range, accepting only the operator's IP. For every accepted connection:
 
-    1. tunnel.open {conn_id, target} goes to the instance (control channel);
+    1. tunnel.open {conn_id, target} goes to the instance on its session
+       (opened at the next report while a listener of the instance exists);
     2. the agent dials the local endpoint, then opens WSS /agent/tunnel/<conn_id>
        with its certificate;
     3. the two are joined and bytes are copied until either side closes.
@@ -124,7 +125,7 @@ async def _serve_connection(listener: Listener, reader: asyncio.StreamReader,
                                        {"conn_id": conn_id, "target": listener.target},
                                        operator=listener.operator, ttl=ATTACH_TIMEOUT)
         except ConnectionError as e:
-            # Instance offline, or connected without the tunnel capability
+            # Session not opened in time, or an agent without the tunnel capability
             logger.warning("%s not opened: %s", where, e)
             return
         try:
@@ -183,6 +184,11 @@ def stop_listener(session_id: str) -> None:
     # Closing the socket ends the pump: the agent side closes in turn
     for writer in list(listener.writers):
         writer.close()
+
+
+def has_listener(instance_id: str) -> bool:
+    """A support session of the instance is open here: its session channel is wanted."""
+    return any(l.instance_id == instance_id for l in _listeners.values())
 
 
 def ports_in_use() -> set:

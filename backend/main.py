@@ -45,7 +45,8 @@ async def lifespan(app: FastAPI):
     if not pki.is_initialized():
         logger.error("PKI not initialized: run 'python -m manager.pki init --host <hostname>'")
 
-    from manager.agents.dispatcher import expire_task
+    from manager.agents.dispatcher import expire_task, load_pending
+    from manager.agents.report import session_sweeper
     from manager.backups.service import scheduler_task
     from manager.licenses.service import renew_task
     from manager.support.service import expiry_task, restore_listeners
@@ -56,6 +57,7 @@ async def lifespan(app: FastAPI):
     from manager.certwatch import watch_task as cert_watch_task
 
     await restore_listeners()
+    await load_pending()
 
     async def audit_cleanup_task():
         from core.audit.service import cleanup_old_logs
@@ -72,6 +74,7 @@ async def lifespan(app: FastAPI):
 
     tasks = [
         spawn_background(expire_task(), "command-expiry"),
+        spawn_background(session_sweeper(), "agent-sessions"),
         spawn_background(scheduler_task(), "backup-scheduler"),
         spawn_background(renew_task(), "license-renewal"),
         spawn_background(expiry_task(), "support-expiry"),

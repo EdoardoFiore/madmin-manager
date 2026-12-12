@@ -10,7 +10,7 @@
 # Usage:
 #   sudo bash manager-restore.sh --in /root/manager.bak --passphrase-file /root/pass [-y]
 #
-# The instances reconnect by themselves (same CA, same address). A manager
+# The instances report again by themselves (same CA, same address). A manager
 # restored on a different address needs a new endpoint certificate
 # (python -m manager.pki server-cert --host ...) and the instances must be
 # told the new address before the old manager goes away (Sposta manager).

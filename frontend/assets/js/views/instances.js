@@ -711,10 +711,12 @@ let netChart = null;
 
 const STATS_UNAVAILABLE = {
     offline: ['ti-plug-connected-x', 'Istanza offline: lo storico è disponibile quando l\'istanza è connessa.'],
-    unsupported: ['ti-alert-triangle', 'La versione di MADMIN dell\'istanza non fornisce lo storico delle risorse: aggiornarla.'],
-    timeout: ['ti-clock', 'L\'istanza non ha risposto in tempo.'],
-    error: ['ti-alert-circle', 'L\'istanza non ha potuto fornire lo storico.'],
+    pending: ['ti-clock', 'Storico in arrivo con il prossimo report dell\'istanza.'],
+    error: ['ti-alert-circle', 'Storico non disponibile.'],
 };
+// The fine history comes with a later report: asked again this many times at most
+const STATS_RETRIES = 4;
+let statsRetries = 0;
 
 function destroyCharts() {
     charts.forEach(c => c.destroy());
@@ -744,11 +746,14 @@ function areaOptions(series, colors, categories, height, yaxis, tooltip) {
     };
 }
 
-async function loadStats(i) {
+async function loadStats(i, retry = false) {
     const box = document.getElementById('ov-charts');
     if (!box) return;
     const request = ++statsRequest;
-    box.innerHTML = loadingSpinner();
+    if (!retry) {
+        statsRetries = 0;
+        box.innerHTML = loadingSpinner();
+    }
     let data;
     try {
         data = await apiGet(`/instances/${i.id}/stats?hours=${statsHours}`);
@@ -759,6 +764,12 @@ async function loadStats(i) {
     if (request !== statsRequest || !document.body.contains(box)) return;
     destroyCharts();
     statsData = data;
+    // Coarse or missing: the fine history is on its way, asked again once it should be here
+    if (data.refresh_in && statsRetries < STATS_RETRIES) {
+        statsRetries++;
+        setTimeout(() => { if (request === statsRequest && document.body.contains(box)) loadStats(i, true); },
+                   Math.max(5, data.refresh_in) * 1000);
+    }
     const ifaceSelect = document.getElementById('ov-iface');
 
     if (!data.available) {
@@ -768,7 +779,7 @@ async function loadStats(i) {
             <div class="text-muted text-center py-4">
                 <i class="ti ${icon} me-1"></i>${escapeHtml(text)}
                 ${data.error ? `<div class="small mt-1">${escapeHtml(data.error)}</div>` : ''}
-                ${data.reason === 'timeout' || data.reason === 'error'
+                ${data.reason === 'error'
                     ? `<div class="mt-2"><button type="button" class="btn btn-sm btn-outline-primary" id="ov-retry">
                         <i class="ti ti-refresh me-1"></i>Riprova</button></div>` : ''}
             </div>`;
@@ -1462,8 +1473,13 @@ registerActions({
         } catch (e) { showToast(e.message, 'error'); }
     },
     managerRefresh: async () => {
-        try { await apiPost(`/instances/${current.id}/refresh`, {}); showToast('Dati aggiornati', 'success'); reloadDetail('overview'); }
-        catch (e) { showToast(e.message, 'error'); }
+        try {
+            const res = await apiPost(`/instances/${current.id}/refresh`, {});
+            const eta = Math.min(90, res.eta || 15);
+            showToast(`Dati richiesti all'istanza: arrivano entro ${eta} secondi`, 'info');
+            const id = current.id;
+            setTimeout(() => { if (current?.id === id) reloadDetail('overview'); }, eta * 1000);
+        } catch (e) { showToast(e.message, 'error'); }
     },
     managerEdit: () => {
         const i = current;
@@ -1754,6 +1770,8 @@ registerActions({
         catch (e) { showToast(e.message, 'error'); }
     },
     managerSupportUi: () => {
+        // The instance opens its session with the manager while the form is filled in
+        apiPost(`/instances/${current.id}/support/prepare`, {}).catch(() => {});
         formModal('Accesso UI superuser temporaneo', `
             ${notice('info', '', [
                 ['ti-user-shield', 'Crea sull\'istanza un superuser temporaneo che scade con la sessione.'],
@@ -1767,6 +1785,7 @@ registerActions({
         }, { submitText: 'Apri sessione', tone: 'primary', icon: 'ti-browser', size: 'lg' });
     },
     managerSupportSsh: async () => {
+        apiPost(`/instances/${current.id}/support/prepare`, {}).catch(() => {});
         // The instance has one SSH grant: a new session replaces the open one
         let open = [];
         let keys = [];

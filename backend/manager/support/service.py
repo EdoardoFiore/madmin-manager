@@ -222,17 +222,6 @@ async def close(session, row: SupportSession, by: str, status: str = "closed") -
                                 {}, operator=by, ttl=timedelta(hours=1))
 
 
-async def on_instance_expired(instance_id: str, data: dict) -> None:
-    """The instance reports accesses it removed at their expiry."""
-    async with async_session_maker() as session:
-        query = select(SupportSession).where(SupportSession.instance_id == instance_id,
-                                             SupportSession.status == "open")
-        for row in (await session.execute(query)).scalars().all():
-            if (row.kind == "ui" and row.username in (data.get("ui") or [])) or \
-                    (row.kind == "ssh" and data.get("ssh")):
-                await close(session, row, by="instance", status="expired")
-
-
 async def restore_listeners() -> None:
     """At startup: listeners of the sessions still open."""
     async with async_session_maker() as session:

@@ -6,65 +6,114 @@ protocol.py, madmin-manager: backend/manager/agents/protocol.py); the specificat
 is madmin-manager/docs/PROTOCOL.md. Any change is copied to the other side in
 the same change.
 
-Frames are JSON text messages on the control WebSocket:
+Two channels, both HTTPS with the instance's client certificate:
+
+- the report, POST /agent/report: the instance sends its state every
+  `next_in` seconds (the manager decides, within CONFIG_LIMITS) and gets the
+  commands queued for it in the answer. Nothing stays open between reports.
+- the session, WSS /agent/session: opened by the instance only when the answer
+  to a report asks for it (open_session), for what must happen now (support
+  access, tunnels). JSON text frames:
 
     {"v": 1, "id": "<uuid>", "type": "<frame type>", "ts": <unix>, "payload": {...}}
 
 Compatibility rules (normative, see docs/PROTOCOL.md):
 
-- `v` is the major version of the envelope. It is never bumped; a different
-  major is refused (close 4400).
+- `v` is the major version of the report and of the frames. It is never
+  bumped; a different major is refused (HTTP 400 / close 4400).
 - Both sides speak a range of revisions (PROTOCOL_REVISION_MIN..PROTOCOL_REVISION);
-  hello carries the agent's range, hello_ack the revision chosen.
-- An unknown frame type, payload field, event or hello_ack/config key is
-  ignored. An unknown close code means "reconnect with backoff".
-- Commands are versioned one by one: hello.capabilities maps every command
+  every report carries the agent's range, the answer the revision chosen.
+- An unknown frame type, field, `want` or config key is ignored. An unknown
+  close code means "the session ended".
+- Commands are versioned one by one: report.capabilities maps every command
   the agent implements to its version, and the manager never sends an
   argument the agent's version does not know. Arguments stay strict on the
   agent (unknown fields are rejected).
-- What is not a command is announced as a feature (hello.features,
-  hello_ack.features): a side uses a feature only if the other announced it.
+- What is not a command is announced as a feature (report.features, the
+  answer's features): a side uses a feature only if the other announced it.
 """
+import hashlib
 import json
 import time
 import uuid
 from typing import Any, Dict, Optional, Tuple
 
-# Major version of the envelope (`v` of every frame): never bumped
+# Major version of the report and of the session frames (`v`): never bumped
 PROTOCOL_VERSION = 1
-# Revisions of the frames this side speaks (additive changes in semantics)
+# Revisions this side speaks (additive changes in semantics)
 PROTOCOL_REVISION_MIN = 1
 PROTOCOL_REVISION = 1
 
-# Largest frame either side accepts (bytes). Bulk data (backups) never travels
-# on the control channel: it uses the HTTPS endpoints.
+# Largest report body and largest session frame either side accepts (bytes).
+# Bulk data (backups, releases) never travels here: it has its own endpoints.
+MAX_REPORT = 2 * 1024 * 1024
 MAX_FRAME = 1024 * 1024
+# What the agent puts in one report at most for command results; the rest
+# waits for the next report
+RESULTS_BUDGET = 1024 * 1024
 
-# --- Frame types (unknown ones are ignored, never an error) ---
-HELLO = "hello"            # agent -> manager, first frame: facts + capabilities
-HELLO_ACK = "hello_ack"    # manager -> agent: accepted (revision, features, config)
-HEARTBEAT = "heartbeat"    # agent -> manager: periodic stats (+ facts when changed)
+# --- Report (POST /agent/report) ---
+#
+# Request (agent -> manager):
+#   v, instance_id, revision_min, revision_max, seq
+#   caps_digest            always; capabilities + features with it at the first
+#                          report of the agent process and when wanted
+#   stats                  {cpu_percent, mem_percent, disk_percent}
+#   facts_digest           always; facts with it when they changed or are wanted
+#   stats_history          every STATS_HISTORY_INTERVAL: the last 24 hours, at most
+#                          STATS_HISTORY_POINTS points
+#   stats_detail           when wanted: the last `hours`, a point a minute (at most 240)
+#   state                  {support, licenses, commands {running}, ca, update, kernel}
+#   results                [{id, result}]: finished commands, until acknowledged
+#   progress               [{id, progress}]: the last progress of running commands
+#
+# Answer (manager -> agent), HTTP 200:
+#   v, revision, server_time, manager_version, features, config, next_in
+#   ack                    {results: [ids]}: stored, not to be sent again
+#   commands               [{id, name, args, operator, exp, timeout?}]
+#   want                   {capabilities?: true, facts?: true, stats_detail?: {hours}}
+#   open_session           true: open WSS /agent/session now
+#   update_confirm?, kernel_confirm?, ca_bundle?
+#
+# Refusals: HTTP 403 {"code": "revoked"} (do not retry: wait for a new
+# enrollment) or {"code": "suspended"} (keep everything, retry after
+# SUSPENDED_RETRY); HTTP 400 {"code": "protocol"}; HTTP 429 (Retry-After).
+# Anything else (another status, a body that is not this JSON) is a failure:
+# retry with backoff.
+
+REFUSED_REVOKED = "revoked"
+REFUSED_SUSPENDED = "suspended"
+REFUSED_PROTOCOL = "protocol"
+
+SUSPENDED_RETRY = 900               # seconds between reports while suspended
+NEXT_IN_RANGE = (5, 3600)           # accepted next_in, seconds
+RETRY_AFTER_RANGE = (5, 3600)       # accepted wait of a 429, seconds
+STATS_HISTORY_INTERVAL = 900        # coarse history (24 h) sent this often
+STATS_HISTORY_POINTS = 96           # points of the coarse history
+
+# Wanted in the next report (answer.want); unknown keys are ignored
+WANT_CAPABILITIES = "capabilities"
+WANT_FACTS = "facts"
+WANT_STATS_DETAIL = "stats_detail"     # {"hours": 1..24}
+
+# --- Session frames (WSS /agent/session; unknown types are ignored) ---
 CMD = "cmd"                # manager -> agent: {name, args, operator, exp, timeout?}
 CMD_PROGRESS = "cmd_progress"  # agent -> manager: {state, step?, percent?, message?}, same id
 CMD_RESULT = "cmd_result"  # agent -> manager: {ok, data | error}, same id as the cmd
-EVENT = "event"            # agent -> manager: unsolicited notice {name, data}
 
-FRAME_TYPES = {HELLO, HELLO_ACK, HEARTBEAT, CMD, CMD_PROGRESS, CMD_RESULT, EVENT}
+FRAME_TYPES = {CMD, CMD_PROGRESS, CMD_RESULT}
 
 # cmd.exp: the agent does not start a command after it (delivery deadline).
 # cmd.timeout: seconds the execution may take, lowered (never raised) to the
-# agent's own limit for that command. A command that has started reports
-# cmd_progress {"state": "running"} and is no longer subject to exp.
+# agent's own limit for that command. A command that has started is listed
+# in report.state.commands.running and is no longer subject to exp.
 
-# --- Close codes (WebSocket application range; unknown ones: reconnect) ---
+# --- Session close codes (WebSocket application range; unknown ones: ended) ---
+CLOSE_DONE = 4000         # the manager no longer needs the session
 CLOSE_PROTOCOL = 4400     # malformed frame / unsupported protocol version
-CLOSE_REVOKED = 4401      # certificate unknown or instance revoked: do not retry
-CLOSE_SUSPENDED = 4403    # instance suspended by the manager: keep everything, retry slowly
-CLOSE_SUPERSEDED = 4409   # a newer connection of the same instance replaced this one
-CLOSE_TRY_LATER = 4429    # manager busy: the close reason is the seconds to wait
-
-SUSPENDED_RETRY = 900               # seconds between attempts while suspended
-TRY_LATER_RANGE = (5, 3600)         # accepted wait of a 4429, seconds
+CLOSE_REVOKED = 4401      # certificate unknown or instance revoked
+CLOSE_SUSPENDED = 4403    # instance suspended by the manager
+CLOSE_SUPERSEDED = 4409   # a newer session of the same instance replaced this one
 
 # --- Commands (manager -> agent) ---
 CMD_PING = "agent.ping"
@@ -72,13 +121,13 @@ CMD_INVENTORY = "inventory.refresh"
 CMD_BACKUP_RUN = "backup.run"
 CMD_BACKUP_RESTORE = "backup.restore"
 CMD_SUPPORT_UI_OPEN = "support.ui.open"
+CMD_SUPPORT_UI_TICKET = "support.ui.ticket"   # a login link for a support account the instance allowed
 CMD_SUPPORT_UI_CLOSE = "support.ui.close"
 CMD_SUPPORT_SSH_GRANT = "support.ssh.grant"
 CMD_SUPPORT_SSH_REVOKE = "support.ssh.revoke"
 CMD_TUNNEL_OPEN = "tunnel.open"
 CMD_LICENSE_INSTALL = "license.install"
 CMD_LICENSE_REVOKE = "license.revoke"
-CMD_STATS_HISTORY = "stats.history"   # read only: resource and traffic history
 CMD_MANAGER_RELOCATE = "manager.relocate"   # move to another address of the same manager (same CA)
 CMD_UPDATE = "madmin.update"   # install a signed release the manager holds (madmin-update)
 CMD_INVENTORY_GET = "inventory.get"   # one heavy section of the facts (facts.sections has its digest)
@@ -103,12 +152,7 @@ TUNNEL_TARGETS = ("ui", "ssh")
 SUPPORT_MINUTES_MIN = 5
 SUPPORT_MINUTES_MAX = 1440
 
-# --- Events (agent -> manager) ---
-EVENT_SUPPORT_EXPIRED = "support.expired"
-EVENT_CA_UPDATED = "ca.updated"   # {"ca": [fingerprints]}: the trusted CAs changed
-EVENT_UPDATE_STATUS = "update.status"   # hello.state.update, when it changes
-
-# --- Errors: cmd_result {"ok": false, "error": {"code", "message"}} ---
+# --- Errors: {"ok": false, "error": {"code", "message"}} ---
 # The manager acts on the code only; the message is for the operator.
 ERR_UNSUPPORTED = "unsupported"     # command not implemented by this agent
 ERR_INVALID_ARGS = "invalid_args"   # arguments refused by the command's model
@@ -119,12 +163,13 @@ ERR_PRECONDITION = "precondition"   # the instance is not in a state where it ma
 ERR_FAILED = "failed"               # attempted, did not succeed (see the message)
 ERR_INTERNAL = "internal"           # unexpected error on the agent
 
-# --- Settings the manager pushes in hello_ack.config: (min, max, default) ---
+# --- Settings the manager pushes in the answer's config: (min, max, default) ---
 # The agent clamps every value to its range and ignores unknown keys.
 CONFIG_LIMITS = {
-    "heartbeat_interval": (30, 600, 60),     # seconds between heartbeats
+    "report_interval": (30, 600, 60),        # seconds between reports when nothing is going on
+    "presence_interval": (300, 3600, 900),   # seconds between reports of a presence-only instance
     "facts_interval": (60, 3600, 300),       # seconds between facts checks
-    "backoff_max": (30, 900, 60),            # longest wait between reconnects
+    "backoff_max": (30, 900, 60),            # longest wait after a failed report
 }
 
 
@@ -143,10 +188,10 @@ def frame(type_: str, payload: Optional[Dict[str, Any]] = None, id_: Optional[st
 
 
 def parse(raw) -> Dict[str, Any]:
-    """A received frame, checked for shape (not for a known type: callers
-    ignore the types they do not handle). Raises ProtocolError."""
+    """A received session frame, checked for shape (not for a known type:
+    callers ignore the types they do not handle). Raises ProtocolError."""
     if isinstance(raw, bytes):
-        raise ProtocolError("binary frame on the control channel")
+        raise ProtocolError("binary frame on the session channel")
     if len(raw) > MAX_FRAME:
         raise ProtocolError("frame too large")
     try:
@@ -166,6 +211,26 @@ def parse(raw) -> Dict[str, Any]:
     return msg
 
 
+def parse_report(raw: bytes) -> Dict[str, Any]:
+    """A report body (either side: the agent's request, the manager's answer),
+    checked for shape. Raises ProtocolError."""
+    if len(raw) > MAX_REPORT:
+        raise ProtocolError("report too large")
+    try:
+        msg = json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise ProtocolError("report is not JSON")
+    if not isinstance(msg, dict):
+        raise ProtocolError("report is not an object")
+    if msg.get("v") != PROTOCOL_VERSION:
+        raise ProtocolError(f"unsupported protocol version {msg.get('v')!r}")
+    return msg
+
+
+def dumps(obj: Dict[str, Any]) -> bytes:
+    return json.dumps(obj, separators=(",", ":")).encode()
+
+
 def negotiate_revision(peer_min, peer_max) -> Optional[int]:
     """The highest revision both sides speak, None if the ranges do not meet."""
     try:
@@ -176,12 +241,19 @@ def negotiate_revision(peer_min, peer_max) -> Optional[int]:
     return best if best >= max(PROTOCOL_REVISION_MIN, peer_min) else None
 
 
+def caps_digest(capabilities: Dict[str, int], features) -> str:
+    """Digest of what the agent announces: it sends the lists only when this
+    changes or when the manager does not know them."""
+    return hashlib.sha256(json.dumps({"c": capabilities, "f": sorted(features)}, sort_keys=True,
+                                     separators=(",", ":")).encode()).hexdigest()
+
+
 def error_result(code: str, message: str) -> Dict[str, Any]:
     return {"ok": False, "error": {"code": code, "message": message}}
 
 
 def error_parts(result: Dict[str, Any]) -> Tuple[str, str]:
-    """(code, message) of a failed cmd_result."""
+    """(code, message) of a failed result."""
     err = result.get("error")
     if isinstance(err, dict):
         return str(err.get("code") or ERR_FAILED)[:30], str(err.get("message") or "")
@@ -189,7 +261,7 @@ def error_parts(result: Dict[str, Any]) -> Tuple[str, str]:
 
 
 def clamp_config(config: Any) -> Dict[str, int]:
-    """The known keys of hello_ack.config, each clamped to its range."""
+    """The known keys of the answer's config, each clamped to its range."""
     out = {}
     if not isinstance(config, dict):
         return out
@@ -200,10 +272,10 @@ def clamp_config(config: Any) -> Dict[str, int]:
     return out
 
 
-def try_later_delay(reason) -> int:
-    """Seconds to wait after a 4429 (its reason), clamped; 60 if unreadable."""
+def clamp_seconds(value, bounds: Tuple[int, int], default: int) -> int:
+    """next_in, Retry-After: a number of seconds within bounds."""
     try:
-        seconds = int(str(reason).strip())
+        seconds = int(float(str(value).strip()))
     except (TypeError, ValueError):
-        return 60
-    return min(TRY_LATER_RANGE[1], max(TRY_LATER_RANGE[0], seconds))
+        return default
+    return min(bounds[1], max(bounds[0], seconds))

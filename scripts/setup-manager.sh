@@ -291,6 +291,9 @@ limit_req_zone \$binary_remote_addr zone=manager_login:1m rate=10r/m;
 limit_req_zone \$binary_remote_addr zone=manager_enroll:1m rate=10r/m;
 # Pending registrations poll every 60 s each, possibly many behind one NAT address
 limit_req_zone \$binary_remote_addr zone=manager_register_poll:1m rate=60r/m;
+# Reports, per instance certificate (subject = CN instance id): every 10-600 s,
+# a few more when a command finishes. 10m holds about 80000 instances
+limit_req_zone \$ssl_client_s_dn zone=manager_report:10m rate=30r/m;
 
 map \$http_upgrade \$connection_upgrade {
     default upgrade;
@@ -408,6 +411,19 @@ server {
         proxy_set_header X-SSL-Client-Verify "";
         proxy_set_header X-SSL-Client-Cert "";
     }
+    location = /agent/report {
+        if (\$ssl_client_verify != SUCCESS) { return 403; }
+        limit_req zone=manager_report burst=10 nodelay;
+        limit_req_status 429;
+        client_max_body_size 2m;
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header X-Real-IP \$remote_addr;
+        # uvicorn trusts X-Forwarded-For from nginx (--proxy-headers): never the client's
+        proxy_set_header X-Forwarded-For \$remote_addr;
+        proxy_set_header X-SSL-Client-Verify \$ssl_client_verify;
+        proxy_set_header X-SSL-Client-Cert \$ssl_client_escaped_cert;
+        proxy_read_timeout 60s;
+    }
     location /agent/ {
         if (\$ssl_client_verify != SUCCESS) { return 403; }
         proxy_pass http://127.0.0.1:8000;
@@ -419,7 +435,7 @@ server {
         proxy_set_header X-Forwarded-For \$remote_addr;
         proxy_set_header X-SSL-Client-Verify \$ssl_client_verify;
         proxy_set_header X-SSL-Client-Cert \$ssl_client_escaped_cert;
-        # Control channel and tunnels stay open; backups stream both ways
+        # Support sessions and tunnels stay open; backups stream both ways
         proxy_read_timeout 3600s;
         proxy_send_timeout 3600s;
         proxy_buffering off;
@@ -450,7 +466,7 @@ TimeoutStartSec=120
 User=$SERVICE_USER
 Group=$SERVICE_USER
 WorkingDirectory=$INSTALL_DIR/backend
-# One worker: agent connections, support listeners, waiters and the login
+# One worker: agent states and sessions, support listeners, waiters and the login
 # limiter live in this process. Never add --workers.
 ExecStart=$INSTALL_DIR/venv/bin/uvicorn main:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips=127.0.0.1 --ws-max-size 1048576
 Restart=always

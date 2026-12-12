@@ -44,7 +44,7 @@ sudo bash scripts/manager-backup.sh --out /root/manager-$(date +%F).bak --passph
 sudo bash scripts/manager-restore.sh --in /root/manager.bak --passphrase-file /root/pass
 ```
 
-The archive holds the database, `DATA_DIR` (CA keys, release files, instance backups) and `SECRET_KEY`: whoever has it and the passphrase controls every instance. The instances reconnect by themselves after a restore (same CA, same address). Losing `SECRET_KEY` makes the PKI and the backup passphrases unreadable: keep a backup offline.
+The archive holds the database, `DATA_DIR` (CA keys, release files, instance backups) and `SECRET_KEY`: whoever has it and the passphrase controls every instance. The instances report again by themselves after a restore (same CA, same address). Losing `SECRET_KEY` makes the PKI and the backup passphrases unreadable: keep a backup offline.
 
 ### Users
 
@@ -53,6 +53,8 @@ The archive holds the database, `DATA_DIR` (CA keys, release files, instance bac
 - LDAP users are named after their login name in the directory (`sAMAccountName`, else `uid`) in lower case, whatever case is typed. Every 15 minutes the directory is read again: a user removed from it, disabled in it (AD), renamed in it, or no longer matching a rule is disabled in the manager ("Disabilitato dalla directory") and its sessions end; it comes back by itself at its next login once the directory lets it in again. A user disabled by hand stays disabled. When the directory does not answer (or a search fails) nothing changes.
 
 ## 2. Instances
+
+The instances report to the manager (`POST /agent/report` on port 8443, mutual TLS): every 60 s by default (Impostazioni → Connessione → Agent delle istanze), every 10 s while they have commands running or their page is open. Nothing stays open in between; an instance is online while its reports arrive. A command starts at the instance's next report. nginx accepts at most 30 reports a minute per certificate.
 
 ### Install and enroll
 
@@ -86,7 +88,7 @@ Rollout → Nuovo rollout: action (MADMIN update, package upgrade, reboot, backu
 
 Instance page → Sistema: Aggiorna liste, Aggiornamenti di sicurezza (unattended-upgrade), Aggiorna tutto (apt upgrade, holds respected), Riavvia, Annulla riavvio. Or a rollout of the same.
 
-A reboot with a newer kernel installed boots it **on trial**: the old kernel stays the GRUB default until the instance reconnects to the manager; otherwise after 15 minutes it reboots into the old kernel and the trial is reported as failed (e-mail). A kernel panic reboots after 10 s (`panic=10`) into the default one.
+A reboot with a newer kernel installed boots it **on trial**: the old kernel stays the GRUB default until the instance's first report after the boot reaches the manager; otherwise after 15 minutes it reboots into the old kernel and the trial is reported as failed (e-mail). A kernel panic reboots after 10 s (`panic=10`) into the default one.
 
 ### Vulnerabilities
 
@@ -128,7 +130,7 @@ The instance page shows a Rescue card (unit state, log, update journal) while `m
 
 1. TOTP: mandatory for superusers, set up at the first login (lost authenticator: another superuser resets it from Utenti, or as root `sudo -u madmin-manager /opt/madmin-manager/venv/bin/python -m core.auth reset-2fa <user>` from `/opt/madmin-manager/backend`).
 2. Supporto → Le mie chiavi SSH: add your public key (with a TOTP code); another superuser approves it (with their TOTP code) after checking the fingerprint with you on another channel (single superuser: `sudo -u madmin-manager /opt/madmin-manager/venv/bin/python -m manager.keys approve <user> <fingerprint>` from `/opt/madmin-manager/backend`). Every key change is mailed to all superusers: give every superuser an e-mail address. A new superuser, or one whose password or 2FA someone else reset, approves keys only after 24 h.
-3. Instance → Supporto → Accesso UI / Accesso SSH: duration (max 1 day), reason, your IP, a fresh TOTP code.
+3. Instance → Supporto → Accesso UI / Accesso SSH: duration (max 1 day), reason, your IP, a fresh TOTP code. Opening the form asks the instance for its session channel: it opens it at its next report (at most one report interval, 60 s by default; 10 s while the instance page is open), and the opening waits for it up to 75 s.
 
 At most 4 open sessions per user. The sshd log of the instance names the user and the key fingerprint.
 

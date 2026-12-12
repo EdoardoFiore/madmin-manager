@@ -126,7 +126,7 @@ class UpdateIn(BaseModel):
 async def update_instance(instance_id: str, body: UpdateIn, session: AsyncSession = Depends(get_session),
                           user: User = Depends(require_permission("manager.manage"))):
     """One instance to a release (candidate or stable). The outcome arrives
-    in the instance's update state (hello.state.update, update.status)."""
+    in the instance's update state (report.state.update)."""
     instance = await get_instance_or_404(session, instance_id, user)
     if instance.status != "active":
         raise HTTPException(409, "Istanza non attiva")

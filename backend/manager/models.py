@@ -65,7 +65,7 @@ class Instance(SQLModel, table=True):
     last_seen_at: Optional[datetime] = Field(default=None)
     last_ip: Optional[str] = Field(default=None, max_length=45)
 
-    # Facts (from hello / heartbeat)
+    # Facts (from the reports, when their digest changes)
     hostname: str = Field(default="", max_length=255)
     machine_id: str = Field(default="", max_length=64, index=True)
     madmin_version: str = Field(default="", max_length=30)
@@ -73,18 +73,21 @@ class Instance(SQLModel, table=True):
     layout: int = Field(default=0)   # on-disk layout (0 = flat install, no updater)
     os: str = Field(default="", max_length=100)
     protocol: int = Field(default=0)              # major (frame `v`)
-    protocol_revision: int = Field(default=0)     # negotiated in the last hello
+    protocol_revision: int = Field(default=0)     # negotiated in the last report
     facts_json: str = Field(default="{}")
-    capabilities_json: str = Field(default="{}")  # {command: version} from the last hello
-    features_json: str = Field(default="[]")      # agent features from the last hello
-    trusted_ca_json: str = Field(default="[]")    # CA fingerprints the agent trusts (hello.state.ca)
-    update_json: str = Field(default="{}")        # updater journal (hello.state.update, update.status)
+    facts_digest: str = Field(default="", max_length=64)   # report.facts_digest of the stored facts
+    capabilities_json: str = Field(default="{}")  # {command: version} from the reports
+    features_json: str = Field(default="[]")      # agent features from the reports
+    trusted_ca_json: str = Field(default="[]")    # CA fingerprints the agent trusts (report.state.ca)
+    update_json: str = Field(default="{}")        # updater journal (report.state.update)
     # Rescue (madmin-rescue, when MADMIN is down): last report and the one
     # action a superuser queued for it {id, action, release_id?, sha256?, by, at, status}
     rescue_json: str = Field(default="{}")
     rescue_at: Optional[datetime] = Field(default=None)
     rescue_action_json: str = Field(default="{}")
     stats_json: str = Field(default="{}")
+    # Coarse resource and traffic history of the last 24 hours (report.stats_history)
+    stats_history_json: str = Field(default="{}")
 
     # Passphrase the instance encrypts its manager backups with (encrypted here
     # with the data key): kept across re-enrollments, so old backups restore
@@ -204,7 +207,7 @@ class Command(SQLModel, table=True):
     """A command for an instance. queued -> sent -> [running ->] done | failed,
     or expired when not started before exp (expires_at). A long command
     reports running when it starts and then has `timeout` seconds to finish.
-    Re-sent after every reconnect until it has a result: the agent
+    Delivered in the answers to the reports (dispatcher.deliver); the agent
     deduplicates by id."""
     __tablename__ = "command"
     __table_args__ = (Index("ix_command_instance_status", "instance_id", "status"),)
@@ -217,7 +220,7 @@ class Command(SQLModel, table=True):
     status: str = Field(default="queued", max_length=10)
     created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
     sent_at: Optional[datetime] = Field(default=None)
-    started_at: Optional[datetime] = Field(default=None)   # first cmd_progress
+    started_at: Optional[datetime] = Field(default=None)   # running (report.state or progress)
     finished_at: Optional[datetime] = Field(default=None)
     expires_at: datetime
     timeout: Optional[int] = Field(default=None)   # execution limit sent to the agent (s)

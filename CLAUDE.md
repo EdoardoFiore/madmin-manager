@@ -38,7 +38,9 @@ backend/
     certwatch.py     daily: endpoint certificate re-issued under 60 days and loaded by nginx; e-mails
                      for the CA and an own UI certificate near their end
     agents/          protocol.py (IDENTICAL to madmin/backend/core/manager/protocol.py),
-                     auth (client cert), registry (live connections), dispatcher (commands), router (/agent/*)
+                     auth (client cert), report (POST /agent/report, WSS /agent/session),
+                     registry (what the reports said + sessions, in memory), dispatcher (commands),
+                     reconcile (report.state), router (the other /agent/* endpoints)
     groups.py        hierarchy (manager) -> customer | (manager) -> partner -> customer, subtree_ids
     scope.py         what a user may see: filters every instance/backup/license/user query
     registration.py  optional fields (name, group, labels, external_ref) applied at enrollment
@@ -63,9 +65,10 @@ scripts/manager-restore.sh      restore onto a freshly installed manager
 - **CA pinned by the token** (`f` = sha256 of ca.pem). Never disable TLS verification on either side.
 - **Enrollment only from the instance's root CLI** (`python -m core.manager enroll`): MADMIN exposes no bootstrap endpoint.
 - **The manager never names hosts, ports or shell commands** for the instance: commands are an allowlist with validated arguments; tunnel targets are symbolic (`ui`, `ssh`); backups go only to/come only from this manager.
-- **Newest connection wins** (4409 to the old one); **4401 = revoked**, the agent stops. Connection state is in memory only (`registry.py`), never persisted flags.
-- **Commands are persisted and re-sent** until a result; the agent dedupes by id. Credentials in results (tickets) are returned to the caller and redacted before storage (`dispatcher._redact`).
-- **One protocol file**, copied identically, with capability negotiation: the UI/API refuses (409) commands the connected agent does not advertise.
+- **No socket stays open.** The instance sends a report (`POST /agent/report`) every `next_in` seconds and gets its commands in the answer; the session channel (`WSS /agent/session`) is opened by the instance only when an answer asks for it (support), and closed by the manager when nothing needs it. Online = reports arriving (or a session), in memory only (`registry.py`), never a persisted flag. A report touches one row: capabilities and facts travel by digest, the state is reconciled when it changes, the Command table is read only for instances with commands not finished (`dispatcher._pending`).
+- **403 `revoked`** stops the agent (support access removed), **403 `suspended`** keeps everything. Newest session wins (4409 to the old one).
+- **Commands are persisted** and delivered in the answers; one the next report neither runs nor answers is sent again; the agent dedupes by id. Credentials in results (tickets) are returned to the caller and redacted before storage (`dispatcher._redact`). `queue_command` never waits; `run_command`/`send_ephemeral` use the session.
+- **One protocol file**, copied identically, with capability negotiation: the UI/API refuses (409) commands the agent's last report does not advertise.
 - Single uvicorn worker (registry, waiters, support listeners in process). Service runs as user `madmin-manager` with `ProtectSystem=strict`.
 - nginx: the UI server returns 404 for `/agent/` and blanks `X-SSL-Client-*`; the agent server serves only `/agent/`.
 - **Two server certificates**: the agent server always uses the one of the manager CA (`pki/server.pem`); an operator's certificate goes only on the UI server (`ui-tls/`). The service never gets the right to run nginx or systemctl: it writes `ui-tls/reload` and a root path unit reloads.

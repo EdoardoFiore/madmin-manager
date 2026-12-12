@@ -37,8 +37,8 @@ class SystemSettings(SQLModel, table=True):
     registration_ttl_days: int = Field(default=14)
     registration_max_pending: int = Field(default=100)
 
-    # Agent tuning, pushed in hello_ack.config (ranges: protocol.CONFIG_LIMITS)
-    agent_heartbeat_interval: int = Field(default=60)
+    # Agent tuning, pushed in the answers to the reports (ranges: protocol.CONFIG_LIMITS)
+    agent_report_interval: int = Field(default=60)
     agent_facts_interval: int = Field(default=300)
     agent_backoff_max: int = Field(default=60)
 
@@ -103,7 +103,7 @@ class SystemSettingsUpdate(SQLModel):
     registration_allowed_cidrs: Optional[str] = None
     registration_ttl_days: Optional[int] = None
     registration_max_pending: Optional[int] = None
-    agent_heartbeat_interval: Optional[int] = None
+    agent_report_interval: Optional[int] = None
     agent_facts_interval: Optional[int] = None
     agent_backoff_max: Optional[int] = None
     release_keys: Optional[str] = None
@@ -279,7 +279,7 @@ class SystemSettingsUpdate(SQLModel):
             raise ValueError("Valore fuori intervallo (3-365)")
         return v
 
-    @field_validator("agent_heartbeat_interval", "agent_facts_interval", "agent_backoff_max")
+    @field_validator("agent_report_interval", "agent_facts_interval", "agent_backoff_max")
     @classmethod
     def _agent_config(cls, v, info):
         from manager.agents.protocol import CONFIG_LIMITS

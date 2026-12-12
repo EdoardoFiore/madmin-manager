@@ -1,24 +1,31 @@
 """
 Commands to instances.
 
-Persistent commands (Command table) survive disconnections and manager restarts:
-queued while the instance is offline, sent when it connects, re-sent after
-every reconnect until a result arrives (the agent deduplicates by id and
-answers a repeat with the cached result), expired when not started before
-expires_at. A long command reports cmd_progress when it starts (running):
-from then on it has its execution timeout, and is failed with "timeout" only
-when that passes (plus a margin) without a result.
+Persistent commands (Command table) are delivered in the answer to a report:
+queue_command only stores them. queued -> sent (in an answer) -> running (the
+agent lists it in state.commands.running, or reports progress) -> done |
+failed, or expired when not started before expires_at. A command that the
+next report neither lists as running nor answers is sent again: the answer
+that carried it was lost, or MADMIN restarted while it ran. The agent
+deduplicates by id: it answers from its cache (persisted for the commands
+that restart MADMIN), attaches to the job still running (os.upgrade), or
+refuses a command past its exp. Results come in the reports until the
+manager acknowledges them.
 
-Ephemeral commands (tunnel.open) are not stored: they only make sense now.
+Interactive commands go on the session channel (WSS /agent/session), which
+the instance opens when an answer asks for it:
+- run_command: persistent, the caller waits for the result (support access);
+- send_ephemeral: not stored, only makes sense now (tunnel.open).
 """
 import asyncio
 import json
 import logging
+import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Iterable, List, Optional, Set
 
 from fastapi import HTTPException
-from sqlalchemy import and_, or_, update
+from sqlalchemy import update
 from sqlmodel import select
 
 from core.database import async_session_maker
@@ -39,11 +46,22 @@ EXPIRE_INTERVAL = 60
 # A running command without its own timeout: the agent's limits are lower
 RUNNING_LIMIT = 3600
 RUNNING_MARGIN = 300
+# How long run_command and send_ephemeral wait for the instance to open its
+# session: up to one report interval (60 s by default) plus the opening
+SESSION_WAIT = 75
+
+# Instances with commands not finished yet: the only ones whose report looks
+# at the Command table (filled at startup, then by queue_command)
+_pending: Set[str] = set()
+# Persistent commands sent on a session: their result comes on the session,
+# the reports never send them again
+_session_cmds: Set[str] = set()
 
 
-def _frame(cmd_id: str, name: str, args: dict, operator: str, expires_at: datetime,
-           timeout: Optional[int] = None) -> str:
+def _payload(cmd_id: str, name: str, args: dict, operator: str, expires_at: datetime,
+             timeout: Optional[int] = None) -> dict:
     payload = {
+        "id": cmd_id,
         "name": name,
         "args": args,
         "operator": operator,
@@ -51,6 +69,13 @@ def _frame(cmd_id: str, name: str, args: dict, operator: str, expires_at: dateti
     }
     if timeout:
         payload["timeout"] = timeout
+    return payload
+
+
+def _frame(cmd_id: str, name: str, args: dict, operator: str, expires_at: datetime,
+           timeout: Optional[int] = None) -> str:
+    payload = _payload(cmd_id, name, args, operator, expires_at, timeout)
+    del payload["id"]
     return protocol.frame(protocol.CMD, payload, cmd_id)
 
 
@@ -65,74 +90,113 @@ _HTTP_STATUS = {
 
 
 def check_capability(instance_id: str, name: str, min_version: int = 1) -> None:
-    """409 when the connected agent does not implement `name`, or implements
-    an older version of it (an older MADMIN): better than a command that
-    waits until it expires."""
-    conn = registry.get(instance_id)
-    if conn is not None and not conn.supports(name, min_version):
+    """409 when the agent does not implement `name`, or implements an older
+    version of it (an older MADMIN), as its last report said: better than a
+    command that waits until it expires."""
+    st = registry.known(instance_id)
+    if st is not None and st.capabilities and not st.supports(name, min_version):
         raise HTTPException(409, f"L'istanza non supporta il comando {name} (aggiornare MADMIN)")
 
 
-async def _mark_sent(cmd_ids: list) -> None:
-    if not cmd_ids:
-        return
+async def load_pending() -> None:
+    """At startup: the instances that have commands not finished yet."""
     async with async_session_maker() as session:
-        await session.execute(
-            update(Command).where(Command.id.in_(cmd_ids), Command.status == "queued")
-            .values(status="sent", sent_at=datetime.utcnow())
-        )
-        await session.commit()
+        rows = (await session.execute(select(Command.instance_id).where(
+            Command.status.in_(("queued", "sent", "running"))).distinct())).all()
+    _pending.update(r[0] for r in rows)
 
 
-def _send(cmd: Command) -> bool:
-    conn = registry.get(cmd.instance_id)
-    if conn is None or cmd.name not in conn.capabilities:
-        return False
-    return conn.send(_frame(cmd.id, cmd.name, json.loads(cmd.args_json), cmd.operator, cmd.expires_at,
-                            cmd.timeout))
+def has_pending(instance_id: str) -> bool:
+    return instance_id in _pending
 
 
 async def queue_command(session, instance_id: str, name: str, args: Optional[dict] = None,
                         operator: str = "", ttl: timedelta = DEFAULT_TTL,
                         timeout: Optional[int] = None) -> Command:
-    """ttl: how long the command may wait to be started; timeout: how long
-    its execution may take (None = the agent's own limit)."""
+    """Stored, delivered with the answer to the instance's next report. ttl:
+    how long the command may wait to be started; timeout: how long its
+    execution may take (None = the agent's own limit)."""
     cmd = Command(
         instance_id=instance_id, name=name, args_json=json.dumps(args or {}),
         operator=operator[:100], expires_at=datetime.utcnow() + ttl, timeout=timeout,
     )
     session.add(cmd)
     await session.commit()
-    if _send(cmd):
-        await _mark_sent([cmd.id])
-        cmd.status = "sent"
+    _pending.add(instance_id)
     return cmd
+
+
+async def deliver(session, instance_id: str, running: Iterable[str], answered: Iterable[str]) -> List[dict]:
+    """The commands for the answer to a report, after its results were
+    stored. running: what the agent says is running now; answered: the ids
+    whose result this report carried."""
+    if instance_id not in _pending:
+        return []
+    running, answered = set(running), set(answered)
+    now = datetime.utcnow()
+    rows = (await session.execute(
+        select(Command).where(Command.instance_id == instance_id,
+                              Command.status.in_(("queued", "sent", "running")))
+        .order_by(Command.created_at)
+    )).scalars().all()
+    out = []
+    for cmd in rows:
+        if cmd.id in answered or cmd.id in _session_cmds:
+            continue
+        if cmd.id in running:
+            if cmd.status != "running":
+                cmd.status = "running"
+                cmd.started_at = cmd.started_at or now
+                session.add(cmd)
+            continue
+        if cmd.status != "running" and cmd.expires_at <= now:
+            continue   # expire_task marks it
+        st = registry.known(instance_id)
+        if st is not None and st.capabilities and cmd.name not in st.capabilities:
+            continue   # stays queued until it expires (an older MADMIN)
+        # queued; sent and not received (the answer was lost); running and no
+        # longer there (MADMIN restarted): sent now. A running one goes even
+        # past its exp: the agent answers from its persisted result, or expired
+        if cmd.status == "queued":
+            cmd.status = "sent"
+            cmd.sent_at = now
+            session.add(cmd)
+        out.append(_payload(cmd.id, cmd.name, json.loads(cmd.args_json), cmd.operator, cmd.expires_at,
+                            cmd.timeout))
+    if not rows:
+        _pending.discard(instance_id)
+    return out
 
 
 async def run_command(session, instance_id: str, name: str, args: Optional[dict] = None,
                       operator: str = "", timeout: float = 30) -> dict:
-    """Send a persistent command and wait for its result (the instance must
-    be online). Returns the result data; raises HTTPException on failure."""
-    if not registry.is_online(instance_id):
-        raise HTTPException(409, "Istanza non connessa")
+    """Send a persistent command on the instance's session and wait for its
+    result (the session is asked for and waited for first). Returns the
+    result data; raises HTTPException on failure."""
     check_capability(instance_id, name)
+    sess = await registry.wait_session(instance_id, SESSION_WAIT)
+    if sess is None:
+        raise HTTPException(409, "L'istanza non ha aperto la sessione col manager: è collegata?")
     cmd = Command(
         instance_id=instance_id, name=name, args_json=json.dumps(args or {}),
         operator=operator[:100], expires_at=datetime.utcnow() + timedelta(seconds=timeout + 30),
-        timeout=int(timeout),
+        timeout=int(timeout), status="sent", sent_at=datetime.utcnow(),
     )
     session.add(cmd)
     await session.commit()
+    _session_cmds.add(cmd.id)
     fut = registry.waiter(instance_id, cmd.id)
-    if not _send(cmd):
-        registry.drop_waiter(instance_id, cmd.id)
-        raise HTTPException(409, "Istanza non connessa")
-    await _mark_sent([cmd.id])
     try:
-        result = await asyncio.wait_for(fut, timeout)
-    except asyncio.TimeoutError:
-        registry.drop_waiter(instance_id, cmd.id)
-        raise HTTPException(504, "L'istanza non ha risposto in tempo")
+        if not sess.send(_frame(cmd.id, name, args or {}, cmd.operator, cmd.expires_at, cmd.timeout)):
+            registry.drop_waiter(instance_id, cmd.id)
+            raise HTTPException(409, "Sessione dell'istanza non disponibile")
+        try:
+            result = await asyncio.wait_for(fut, timeout)
+        except asyncio.TimeoutError:
+            registry.drop_waiter(instance_id, cmd.id)
+            raise HTTPException(504, "L'istanza non ha risposto in tempo")
+    finally:
+        _session_cmds.discard(cmd.id)
     if not result.get("ok"):
         code, message = protocol.error_parts(result)
         raise HTTPException(_HTTP_STATUS.get(code, 502), f"Comando fallito sull'istanza: {message or code}")
@@ -141,39 +205,28 @@ async def run_command(session, instance_id: str, name: str, args: Optional[dict]
 
 async def send_ephemeral(instance_id: str, name: str, args: dict, operator: str = "manager",
                          ttl: float = 20) -> asyncio.Future:
-    """Not stored. The future resolves with the cmd_result payload."""
-    import uuid
-    conn = registry.get(instance_id)
-    if conn is None or name not in conn.capabilities:
-        raise ConnectionError("istanza non connessa o comando non supportato")
+    """Not stored, on the session (waited for up to SESSION_WAIT). The future
+    resolves with the cmd_result payload."""
+    st = registry.known(instance_id)
+    if st is not None and st.capabilities and name not in st.capabilities:
+        raise ConnectionError("comando non supportato dall'istanza")
+    sess = await registry.wait_session(instance_id, SESSION_WAIT)
+    if sess is None:
+        raise ConnectionError("l'istanza non ha aperto la sessione col manager")
     cmd_id = str(uuid.uuid4())
     fut = registry.waiter(instance_id, cmd_id)
-    if not conn.send(_frame(cmd_id, name, args, operator, datetime.utcnow() + timedelta(seconds=ttl))):
+    if not sess.send(_frame(cmd_id, name, args, operator, datetime.utcnow() + timedelta(seconds=ttl))):
         registry.drop_waiter(instance_id, cmd_id)
-        raise ConnectionError("coda dell'istanza piena")
+        raise ConnectionError("coda della sessione piena")
     return fut
 
 
-async def resend_pending(instance_id: str) -> None:
-    """After a (re)connect: everything not answered yet, oldest first. A
-    running command is re-sent past its exp: the agent answers with its
-    progress or its cached result, never starts it again."""
-    async with async_session_maker() as session:
-        rows = (await session.execute(
-            select(Command).where(
-                Command.instance_id == instance_id,
-                or_(Command.status == "running",
-                    and_(Command.status.in_(("queued", "sent")), Command.expires_at > datetime.utcnow())),
-            ).order_by(Command.created_at)
-        )).scalars().all()
-    sent = [cmd.id for cmd in rows if _send(cmd)]
-    await _mark_sent(sent)
-
-
-async def handle_progress(instance_id: str, cmd_id: str, payload: dict) -> None:
-    """cmd_progress: the command started (running) and what it is doing."""
-    async with async_session_maker() as session:
-        cmd = (await session.execute(
+async def handle_progress(instance_id: str, cmd_id: str, payload: dict, session=None) -> None:
+    """The command started (running) and what it is doing."""
+    if not isinstance(payload, dict):
+        return
+    async with _session_or(session) as s:
+        cmd = (await s.execute(
             select(Command).where(Command.id == cmd_id, Command.instance_id == instance_id)
         )).scalar_one_or_none()
         if cmd is None or cmd.status not in ("queued", "sent", "running"):
@@ -182,22 +235,25 @@ async def handle_progress(instance_id: str, cmd_id: str, payload: dict) -> None:
         cmd.started_at = cmd.started_at or datetime.utcnow()
         keep = {k: payload[k] for k in ("state", "step", "percent", "message") if k in payload}
         cmd.progress_json = json.dumps(keep)[:1000]
-        session.add(cmd)
-        await session.commit()
+        s.add(cmd)
+        if session is None:
+            await s.commit()
 
 
-async def handle_result(instance_id: str, cmd_id: str, payload: dict) -> None:
+async def handle_result(instance_id: str, cmd_id: str, payload: dict, session=None) -> None:
+    if not isinstance(payload, dict):
+        return
     registry.resolve(instance_id, cmd_id, payload)
     ok = bool(payload.get("ok"))
-    async with async_session_maker() as session:
-        cmd = (await session.execute(
+    async with _session_or(session) as s:
+        cmd = (await s.execute(
             select(Command).where(Command.id == cmd_id, Command.instance_id == instance_id)
         )).scalar_one_or_none()
         if cmd is None:
             return  # ephemeral, or not this instance's
         # A late result still closes the command, even after it expired
         if cmd.status in ("done", "failed"):
-            return   # a repeated result (re-sent after a reconnect)
+            return   # a repeated result
         cmd.status = "done" if ok else "failed"
         cmd.finished_at = datetime.utcnow()
         if ok:
@@ -214,13 +270,33 @@ async def handle_result(instance_id: str, cmd_id: str, payload: dict) -> None:
             code, message = protocol.error_parts(payload)
             cmd.error_code = code
             cmd.error = (message or code)[:1000]
-        session.add(cmd)
-        await session.commit()
+        s.add(cmd)
+        if session is None:
+            await s.commit()
+
+
+class _session_or:
+    """The caller's session (the report commits once), or a new one."""
+
+    def __init__(self, session):
+        self.session = session
+        self._own = None
+
+    async def __aenter__(self):
+        if self.session is not None:
+            return self.session
+        self._own = async_session_maker()
+        return await self._own.__aenter__()
+
+    async def __aexit__(self, *exc):
+        if self._own is not None:
+            return await self._own.__aexit__(*exc)
+        return False
 
 
 def _redact(name: str, data: dict) -> dict:
     """Credentials in results are returned to the operator who asked, never stored."""
-    if name == protocol.CMD_SUPPORT_UI_OPEN and "ticket" in data:
+    if name in (protocol.CMD_SUPPORT_UI_OPEN, protocol.CMD_SUPPORT_UI_TICKET) and "ticket" in data:
         data = {**data, "ticket": "***"}
     return data
 

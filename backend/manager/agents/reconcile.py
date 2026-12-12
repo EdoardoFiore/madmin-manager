@@ -1,23 +1,24 @@
 """
-Reconciliation with the state an agent reports in every hello.
-
-Events (support.expired) are best effort: one sent while the instance was
-offline is lost. What must not drift is compared at each connection with
-hello.state instead:
+Reconciliation with the state an agent sends in every report (report.state),
+run when that state changes (and every RECONCILE_EVERY): there are no events,
+what must not drift is compared with the state.
 
 - support: open sessions the instance no longer has are closed (expired);
 - licenses: an active license whose valid token the instance does not hold
-  gets a fresh token, unless an install is already on its way;
-- commands: those the agent reports running are marked running (their
-  results come with the re-sent commands, see dispatcher.resend_pending).
+  gets a fresh token, unless an install is on its way or just finished.
 
-A section missing from the state means "unknown" (an older agent, or the
-agent could not read it): nothing is done for it.
+Commands (state.commands.running) are followed by dispatcher.deliver at
+every report. A section missing from the state means "unknown" (the agent
+could not read it): nothing is done for it.
+
+A report may have been built before a change the manager just made (a
+support session opened, a license installed) and arrive after it: what is
+younger than RECENT is left alone.
 """
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from sqlalchemy import update
+from sqlalchemy import or_
 from sqlmodel import select
 
 from core.database import async_session_maker
@@ -27,6 +28,8 @@ from . import protocol
 
 logger = logging.getLogger(__name__)
 
+RECENT = timedelta(seconds=120)
+
 
 async def reconcile(instance_id: str, state) -> None:
     if not isinstance(state, dict):
@@ -35,9 +38,6 @@ async def reconcile(instance_id: str, state) -> None:
         await _support(instance_id, state["support"])
     if isinstance(state.get("licenses"), list):
         await _licenses(instance_id, {str(x) for x in state["licenses"][:1000]})
-    commands = state.get("commands")
-    if isinstance(commands, dict) and isinstance(commands.get("running"), list):
-        await _running(instance_id, [str(x)[:36] for x in commands["running"][:1000]])
 
 
 async def _support(instance_id: str, support: dict) -> None:
@@ -48,7 +48,10 @@ async def _support(instance_id: str, support: dict) -> None:
         rows = (await session.execute(select(SupportSession).where(
             SupportSession.instance_id == instance_id, SupportSession.status == "open"
         ))).scalars().all()
+        recent = datetime.utcnow() - RECENT
         for row in rows:
+            if row.created_at > recent:
+                continue
             gone = (row.kind == "ui" and ui is not None and row.username not in ui) or \
                    (row.kind == "ssh" and ssh is not None and not ssh.get("open"))
             if gone:
@@ -62,7 +65,7 @@ async def _licenses(instance_id: str, installed: set) -> None:
     async with async_session_maker() as session:
         pending = (await session.execute(select(Command.id).where(
             Command.instance_id == instance_id, Command.name == protocol.CMD_LICENSE_INSTALL,
-            Command.status.in_(("queued", "sent", "running")),
+            or_(Command.status.in_(("queued", "sent", "running")), Command.finished_at > now - RECENT),
         ).limit(1))).first()
         if pending:
             return
@@ -74,15 +77,3 @@ async def _licenses(instance_id: str, installed: set) -> None:
                 continue
             logger.info("Instance %s: license %s (%s) missing there, sent again", instance_id, lic.id, lic.feature)
             await issue_token(session, lic, "manager")
-
-
-async def _running(instance_id: str, running: list) -> None:
-    if not running:
-        return
-    now = datetime.utcnow()
-    async with async_session_maker() as session:
-        await session.execute(update(Command).where(
-            Command.instance_id == instance_id, Command.id.in_(running),
-            Command.status.in_(("queued", "sent")),
-        ).values(status="running", started_at=now))
-        await session.commit()

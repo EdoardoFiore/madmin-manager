@@ -72,10 +72,10 @@ const SECTIONS = [
             { k: 'support_port_min', label: 'Prima porta di supporto', type: 'number', min: 1024, max: 65535, col: 'col-6 col-md-3' },
             { k: 'support_port_max', label: 'Ultima porta di supporto', type: 'number', min: 1024, max: 65535, col: 'col-6 col-md-3', hint: 'Una porta per sessione aperta, al massimo 200.' },
         ] },
-        { title: 'Agent delle istanze', note: 'Applicato a ogni istanza alla connessione successiva.', fields: [
-            { k: 'agent_heartbeat_interval', label: 'Heartbeat ogni', type: 'number', min: 30, max: 600, unit: 'secondi', col: 'col-md-4', hint: '30-600.' },
+        { title: 'Agent delle istanze', note: 'Applicato a ogni istanza al report successivo.', fields: [
+            { k: 'agent_report_interval', label: 'Report ogni', type: 'number', min: 30, max: 600, unit: 'secondi', col: 'col-md-4', hint: '30-600. Con comandi in corso o la pagina dell\'istanza aperta: ogni 10 secondi.' },
             { k: 'agent_facts_interval', label: 'Controllo dei dati ogni', type: 'number', min: 60, max: 3600, unit: 'secondi', col: 'col-md-4', hint: '60-3600. Versioni, risorse, pacchetti.' },
-            { k: 'agent_backoff_max', label: 'Attesa massima tra riconnessioni', type: 'number', min: 30, max: 900, unit: 'secondi', col: 'col-md-4', hint: '30-900.' },
+            { k: 'agent_backoff_max', label: 'Attesa massima dopo un errore', type: 'number', min: 30, max: 900, unit: 'secondi', col: 'col-md-4', hint: '30-900.' },
         ] },
     ] },
     { group: 'Istanze', id: 'registration', icon: 'ti-user-plus', title: 'Registrazione senza token',

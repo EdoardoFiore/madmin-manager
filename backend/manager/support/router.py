@@ -18,6 +18,7 @@ from core.http import get_client_ip
 
 from manager.agents import protocol
 from manager.agents.dispatcher import check_capability
+from manager.agents.registry import registry
 from manager.instances.router import get_instance_or_404
 from manager.models import Instance, SupportSession
 from . import service
@@ -84,6 +85,17 @@ async def list_for_instance(instance_id: str, session: AsyncSession = Depends(ge
         .order_by(SupportSession.created_at.desc()).limit(100)
     )).scalars().all()
     return [session_out(r) for r in rows]
+
+
+@router.post("/instances/{instance_id}/support/prepare")
+async def prepare(instance_id: str, session: AsyncSession = Depends(get_session),
+                  user: User = Depends(require_permission("manager.manage"))):
+    """An operator is filling in a support form: the instance opens its
+    session at its next report, so the opening does not wait for it."""
+    instance = await _active_instance(session, instance_id, user)
+    registry.watch(instance.id)
+    registry.want_session(instance.id)
+    return {"session": registry.session(instance.id) is not None}
 
 
 @router.post("/instances/{instance_id}/support/ui", status_code=201)
