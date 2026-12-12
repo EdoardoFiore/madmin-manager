@@ -9,7 +9,7 @@ from typing import Iterable, Optional, Tuple
 from sqlalchemy import update
 from sqlmodel import select
 
-from manager.models import AgentCertificate, Instance, InstanceAddress, SupportSession
+from manager.models import AgentCertificate, Instance, InstanceAddress, SupportRequest, SupportSession
 from manager.agents import protocol
 from manager.agents.registry import registry
 
@@ -134,6 +134,12 @@ async def close_support_sessions(session, instance_id: str, by: str) -> None:
         s.closed_at = datetime.utcnow()
         s.closed_by = by
         session.add(s)
+    await session.execute(update(SupportRequest).where(
+        SupportRequest.instance_id == instance_id, SupportRequest.status == "open"
+    ).values(status="cancelled", closed_at=datetime.utcnow()))
+    known = registry.known(instance_id)
+    if known is not None:
+        known.support_request = None
 
 
 async def suspend_instance(session, instance: Instance, by: str) -> None:

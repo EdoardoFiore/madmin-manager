@@ -185,6 +185,23 @@ def _bundle_needed(trusted) -> Optional[str]:
     return None if isinstance(trusted, list) and fp in trusted else bundle
 
 
+def _consent(support: dict) -> dict:
+    """What state.support says the customer allows, kept on the instance row
+    (support/service.allowed_minutes): {consent: {ui, ssh, until} | None,
+    standing: {ui, ssh}}."""
+    out = {"consent": None, "standing": {"ui": False, "ssh": False}}
+    consent = support.get("consent")
+    if isinstance(consent, dict):
+        until = consent.get("until")
+        if isinstance(until, (int, float)) and not isinstance(until, bool):
+            out["consent"] = {"ui": consent.get("ui") is True, "ssh": consent.get("ssh") is True,
+                              "until": int(until)}
+    standing = support.get("standing")
+    if isinstance(standing, dict):
+        out["standing"] = {"ui": standing.get("ui") is True, "ssh": standing.get("ssh") is True}
+    return out
+
+
 def _session_wanted(instance_id: str, now: float) -> bool:
     from manager.support.tunnels import has_listener
     st = registry.known(instance_id)
@@ -299,6 +316,11 @@ async def report(request: Request, session: AsyncSession = Depends(get_session))
         trusted = state.get("ca")
         if isinstance(trusted, list):
             instance.trusted_ca_json = json.dumps(sorted(str(f)[:64] for f in trusted[:10]))
+        support = state.get("support") if isinstance(state.get("support"), dict) else None
+        if support is not None:
+            consent_json = json.dumps(_consent(support), sort_keys=True)
+            if consent_json != instance.support_consent_json:
+                instance.support_consent_json = consent_json
         if update is not None:
             update_json = json.dumps(update)[:8000]
             if update_json != instance.update_json:
@@ -349,9 +371,12 @@ async def report(request: Request, session: AsyncSession = Depends(get_session))
         answer["want"] = want
     if st.session is None and _session_wanted(instance.id, now):
         answer["open_session"] = True
+    if st.support_request and st.support_request["expires_at"] > time.time():
+        answer["support_request"] = st.support_request
     if want:
         next_in = WANT_NEXT_IN
-    elif commands or dispatcher.has_pending(instance.id) or st.watched_until > now or answer.get("open_session"):
+    elif commands or dispatcher.has_pending(instance.id) or st.watched_until > now or answer.get("open_session") \
+            or answer.get("support_request"):
         next_in = FAST_NEXT_IN
     else:
         next_in = config["report_interval"]

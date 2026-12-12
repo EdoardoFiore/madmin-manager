@@ -10,7 +10,7 @@ import { checkPermission, setPageActions, refreshBadges, getUser } from '../app.
 import { fmtDate, relTime, onlineBadge, commandStatusBadge, formModal, secretModal, copyBlock, enrollTokenHelp,
          formData, groupOptions, groupPath, labelBadges, labelsToText, textToLabels,
          cmpVersion, meter, STATUS_LABELS, field, formSection, notice, typedConfirm, confirmAction,
-         fieldError, otpField } from './manager-common.js';
+         fieldError, otpField, consentBadge, SUPPORT_KIND_LABELS } from './manager-common.js';
 import { severityBadge, advisoryLink, statusBadge, statusCell } from './vulnerabilities.js';
 
 const TABS = [
@@ -438,7 +438,8 @@ function renderOverviewTable() {
                         <td><strong>${escapeHtml(i.name)}</strong>
                             ${i.hostname && i.hostname !== i.name ? `<div class="small text-muted">${escapeHtml(i.hostname)}</div>` : ''}
                             ${i.external_ref ? `<div class="small text-muted font-monospace">${escapeHtml(i.external_ref)}</div>` : ''}
-                            <div>${labelBadges(i.labels)}</div></td>
+                            <div>${labelBadges(i.labels)}</div>
+                            ${checkPermission('manager.view') ? `<div>${consentBadge(i)}</div>` : ''}</td>
                         ${showGroup ? `<td class="text-muted">${escapeHtml(groupPath(groups, i.group_id) || '-')}</td>` : ''}
                         <td class="font-monospace ${isOutdated(i, latest) ? 'text-warning' : ''}">${escapeHtml(i.madmin_version || '-')}</td>
                         <td class="font-monospace">${escapeHtml(i.last_ip || '-')}</td>
@@ -879,7 +880,6 @@ async function addresses(el, i) {
 async function backups(el, i) {
     const rows = await apiGet(`/instances/${i.id}/backups`);
     const manage = checkPermission('scope.manage');
-    const canRestore = checkPermission('scope.manage') && i.status === 'active';
     el.innerHTML = `
         ${manage && i.status === 'active' ? `<div class="card-body border-bottom">
             <button class="btn btn-primary" ${actionAttrs('managerBackupRun')}><i class="ti ti-database-export me-1"></i>Esegui backup ora</button>
@@ -893,7 +893,6 @@ async function backups(el, i) {
                 <td>${b.trigger === 'scheduled' ? 'Pianificato' : escapeHtml(b.created_by || 'manuale')}</td>
                 <td class="text-end"><div class="btn-list justify-content-end">
                     ${manage ? `<button class="btn btn-sm btn-outline-secondary" ${actionAttrs('managerBackupDownload', b.id)}><i class="ti ti-download"></i></button>` : ''}
-                    ${canRestore ? `<button class="btn btn-sm btn-outline-warning" ${actionAttrs('managerBackupRestore', b.id, b.created_at)}>Ripristina</button>` : ''}
                     ${manage ? `<button class="btn btn-sm btn-ghost-danger" ${actionAttrs('managerBackupDelete', b.id)}><i class="ti ti-trash"></i></button>` : ''}
                 </div></td></tr>`).join('') || '<tr><td colspan="5" class="text-muted">Nessun backup</td></tr>'}
             </tbody></table></div>`;
@@ -925,22 +924,61 @@ export function licenseTable(rows, manage, showInstance = false) {
 }
 
 async function support(el, i) {
-    const rows = await apiGet(`/instances/${i.id}/support`);
-    const can = i.status === 'active' && i.online;
+    const [rows, requests] = await Promise.all([
+        apiGet(`/instances/${i.id}/support`), apiGet(`/instances/${i.id}/support/requests`)]);
+    const allowed = i.support?.allowed || {};
+    const ok = (kind) => allowed[kind] === 'standing' || (typeof allowed[kind] === 'number' && allowed[kind] * 1000 > Date.now());
+    const online = i.status === 'active' && i.online;
+    const open = requests.find(r => r.status === 'open');
+    const state = `<div class="mb-2"><span class="text-muted me-1">Consenso del cliente:</span>
+        ${consentBadge({ support: { allowed } }, { empty: '<span class="badge bg-secondary-lt">non concesso</span>' })}</div>`;
     if (!checkPermission('manager.manage')) {
-        el.innerHTML = sessionTable(rows);
+        el.innerHTML = `<div class="card-body border-bottom">${state}</div>${sessionTable(rows)}${requestTable(requests)}`;
         return;
     }
+    const button = (kind, action, icon, label) => `<button class="btn btn-primary" ${online && ok(kind) ? '' : 'disabled'}
+        ${actionAttrs(action)}><i class="ti ${icon} me-1"></i>${label}</button>`;
     el.innerHTML = `
         <div class="card-body border-bottom">
+            ${state}
             <div class="btn-list">
-                <button class="btn btn-primary" ${can ? '' : 'disabled'} ${actionAttrs('managerSupportUi')}><i class="ti ti-browser me-1"></i>Accesso UI superuser</button>
-                <button class="btn btn-primary" ${can ? '' : 'disabled'} ${actionAttrs('managerSupportSsh')}><i class="ti ti-terminal-2 me-1"></i>Accesso SSH root</button>
+                ${button('ui', 'managerSupportUi', 'ti-browser', 'Accesso UI superuser')}
+                ${button('ssh', 'managerSupportSsh', 'ti-terminal-2', 'Accesso SSH root')}
+                ${open
+                    ? `<button class="btn btn-outline-danger" ${actionAttrs('managerSupportRequestCancel', open.id)}><i class="ti ti-x me-1"></i>Annulla richiesta</button>`
+                    : `<button class="btn btn-outline-primary" ${i.status === 'active' ? '' : 'disabled'} ${actionAttrs('managerSupportRequest')}><i class="ti ti-hand-finger me-1"></i>Richiedi assistenza</button>`}
             </div>
-            ${can ? '' : '<div class="text-muted small mt-2">L\'istanza deve essere online.</div>'}
-            <div class="text-muted small mt-2">Ogni accesso è temporaneo, raggiungibile solo dal tuo IP e registrato nell'audit log dell'istanza come manager:&lt;operatore&gt;.</div>
+            ${online ? '' : '<div class="text-muted small mt-2">Per aprire un accesso l\'istanza deve essere online.</div>'}
+            ${open ? `<div class="small mt-2 text-warning">Richiesta di ${escapeHtml(open.operator)} in attesa del cliente fino alle ${fmtDate(open.expires_at)}.</div>` : ''}
+            <div class="text-muted small mt-2">L'accesso lo concede il cliente dalla pagina Manager di MADMIN (da 1 a 24 ore, oppure «sempre consentita»):
+                senza consenso, chiedilo con «Richiedi assistenza». Ogni accesso è temporaneo, raggiungibile solo dal tuo IP e
+                registrato nell'audit log dell'istanza come manager:&lt;operatore&gt;.</div>
         </div>
-        ${sessionTable(rows)}`;
+        ${sessionTable(rows)}
+        ${requestTable(requests)}`;
+}
+
+const REQUEST_STATUS = {
+    open: ['bg-yellow-lt', 'in attesa'], allowed: ['bg-success-lt', 'consentita'], rejected: ['bg-danger-lt', 'rifiutata'],
+    expired: ['bg-secondary-lt', 'scaduta'], cancelled: ['bg-secondary-lt', 'annullata'],
+};
+
+export function requestTable(rows, showInstance = false) {
+    if (!rows.length) return '';
+    return `<div class="card-body border-top pb-0"><h4 class="mb-0">Richieste di assistenza</h4></div>
+        <div class="table-responsive"><table class="table card-table table-vcenter">
+        <thead><tr>${showInstance ? '<th>Istanza</th>' : ''}<th>Accesso</th><th>Operatore</th><th>Motivo</th><th>Inviata</th><th>Stato</th><th></th></tr></thead>
+        <tbody>${rows.map(r => {
+            const [cls, label] = REQUEST_STATUS[r.status] || ['bg-secondary-lt', r.status];
+            return `<tr>
+            ${showInstance ? `<td><a href="#instances/${escapeHtml(r.instance_id)}/support">${escapeHtml(r.instance_name)}</a></td>` : ''}
+            <td>${r.kinds.map(k => SUPPORT_KIND_LABELS[k] || escapeHtml(k)).join(' + ')}</td>
+            <td>${escapeHtml(r.operator)}</td><td class="text-muted">${escapeHtml(r.reason)}</td>
+            <td>${fmtDate(r.created_at)}</td><td><span class="badge ${cls}">${label}</span></td>
+            <td class="text-end">${r.status === 'open' && checkPermission('manager.manage')
+                ? `<button class="btn btn-sm btn-outline-danger" ${actionAttrs('managerSupportRequestCancel', r.id)}>Annulla</button>` : ''}</td>
+        </tr>`; }).join('')}
+        </tbody></table></div>`;
 }
 
 const SESSION_STATUS = { closed: 'chiusa', expired: 'scaduta', replaced: 'sostituita' };
@@ -1747,20 +1785,6 @@ registerActions({
             intro: 'Il backup viene cancellato dal manager: non si potrà più ripristinare.' })) return;
         try { await apiDelete(`/backups/${id}`); reloadDetail('backups'); } catch (e) { showToast(e.message, 'error'); }
     },
-    managerBackupRestore: (id, created) => {
-        formModal('Ripristina configurazione', `
-            ${notice('danger', `Sovrascrive la configurazione di ${escapeHtml(current.name)}`, [
-                ['ti-calendar', `Torna allo stato del backup del <b>${fmtDate(created)}</b>, utenti compresi.`],
-                ['ti-refresh', 'Poi MADMIN si riavvia; quello che è cambiato dopo il backup va perso.']])}
-            <div class="row g-2">${reasonField.replace('col-md-8', 'col-12')}</div>
-            ${typedConfirm(current.name)}`,
-        async (form) => {
-            const d = formData(form);
-            await apiPost(`/backups/${id}/restore`, d);
-            showToast('Ripristino avviato: esito nella scheda Comandi', 'success');
-            reloadDetail('commands');
-        }, { submitText: 'Ripristina', submitClass: 'btn-danger', tone: 'danger', icon: 'ti-database-import' });
-    },
     managerLicenseNew: () => licenseModal(current.id, () => reloadDetail('licenses')),
     managerLicenseRevoke: async (id) => {
         if (!await confirmAction({ title: 'Revoca licenza', icon: 'ti-certificate-off', confirmText: 'Revoca',
@@ -1768,6 +1792,32 @@ registerActions({
                     ['ti-refresh', 'Al prossimo riavvio dell\'istanza non verrà caricato; i suoi dati restano.']] })) return;
         try { await apiPost(`/licenses/${id}/revoke`, {}); location.hash.startsWith('#licenses') ? location.reload() : reloadDetail('licenses'); }
         catch (e) { showToast(e.message, 'error'); }
+    },
+    managerSupportRequest: () => {
+        formModal('Richiedi assistenza al cliente', `
+            ${notice('info', '', [
+                ['ti-bell', 'Il cliente vede la richiesta in MADMIN (banner e pagina Manager) e può consentirla o rifiutarla.'],
+                ['ti-clock', 'La richiesta scade dopo 1 ora; il consenso, se dato, dura da 1 a 24 ore a scelta del cliente.']])}
+            <div class="mb-3"><label class="form-label">Accesso richiesto<span class="text-danger ms-1">*</span></label>
+                <label class="form-check form-check-inline"><input class="form-check-input" type="checkbox" name="kind_ui" checked>
+                    <span class="form-check-label">UI superuser</span></label>
+                <label class="form-check form-check-inline"><input class="form-check-input" type="checkbox" name="kind_ssh">
+                    <span class="form-check-label">SSH root</span></label></div>
+            <div class="row g-2">${reasonField.replace('col-md-8', 'col-12')}</div>`, async (form) => {
+            const kinds = ['ui', 'ssh'].filter(k => form.querySelector(`[name="kind_${k}"]`).checked);
+            if (!kinds.length) throw new Error('Scegli almeno un tipo di accesso');
+            await apiPost(`/instances/${current.id}/support/requests`, { kinds, reason: formData(form).reason });
+            showToast('Richiesta inviata al cliente', 'success');
+            reloadDetail('support');
+        }, { submitText: 'Invia richiesta', tone: 'primary', icon: 'ti-hand-finger' });
+    },
+    managerSupportRequestCancel: async (id) => {
+        if (!await confirmAction({ title: 'Annulla richiesta', icon: 'ti-x', confirmText: 'Annulla richiesta',
+            intro: 'La richiesta sparisce da MADMIN; un consenso già dato resta valido.' })) return;
+        try {
+            await apiPost(`/support/requests/${id}/cancel`, {});
+            location.hash.startsWith('#support') ? location.reload() : reloadDetail('support');
+        } catch (e) { showToast(e.message, 'error'); }
     },
     managerSupportUi: () => {
         // The instance opens its session with the manager while the form is filled in

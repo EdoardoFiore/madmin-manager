@@ -49,7 +49,7 @@ async def lifespan(app: FastAPI):
     from manager.agents.report import session_sweeper
     from manager.backups.service import scheduler_task
     from manager.licenses.service import renew_task
-    from manager.support.service import expiry_task, restore_listeners
+    from manager.support.service import expiry_task, load_requests, restore_listeners
     from manager.support.tunnels import stop_all
     from manager.inventory.osv import scan_task
     from manager.rollouts.service import rollout_task
@@ -58,6 +58,7 @@ async def lifespan(app: FastAPI):
 
     await restore_listeners()
     await load_pending()
+    await load_requests()
 
     async def audit_cleanup_task():
         from core.audit.service import cleanup_old_logs

@@ -201,3 +201,67 @@ async def test_ui_routes_refuse_the_agent_certificate(client, agent):
     _, pem, _ = agent
     r = await client.get("/api/instances", headers=cert_headers(pem))
     assert r.status_code == 401
+
+
+# --- support: consent and requests (support/service.py) ---
+
+async def test_consent_kept_and_request_answered(client, session, agent):
+    import time
+    from manager.models import SupportRequest
+    from manager.support import service as support
+    inst, pem, _ = agent
+    await post(client, pem, body(inst, capabilities=CAPS, features=FEATURES, facts=FACTS))
+
+    row = await _instance(session, inst.id)
+    req = await support.open_request(session, row, "op", ["ui", "ssh"], "db test")
+    with pytest.raises(Exception) as e:
+        await support.open_request(session, row, "op2", ["ui"], "second")
+    assert getattr(e.value, "status_code", None) == 409
+
+    a = (await post(client, pem, body(inst))).json()
+    assert a["support_request"]["id"] == req.id and a["support_request"]["kinds"] == ["ui", "ssh"]
+    assert a["next_in"] == 10
+
+    # a consent for the UI only does not answer a request for both
+    until = int(time.time()) + 3600
+    state = {"support": {"consent": {"ui": True, "ssh": False, "until": until}, "standing": {"ui": False, "ssh": False},
+                         "rejected": []}}
+    a = (await post(client, pem, body(inst, state=state))).json()
+    assert "support_request" in a
+    assert json.loads((await _instance(session, inst.id)).support_consent_json)["consent"]["until"] == until
+    assert (await fresh(session, SupportRequest, req.id)).status == "open"
+
+    # the consent that names it does
+    state["support"]["consent"]["request_id"] = req.id
+    a = (await post(client, pem, body(inst, state=state))).json()
+    assert "support_request" not in a
+    got = await fresh(session, SupportRequest, req.id)
+    assert got.status == "allowed" and got.closed_at is not None
+
+    # refused: listed in rejected
+    req2 = await support.open_request(session, await _instance(session, inst.id), "op", ["ssh"], "db test 2")
+    state = {"support": {"consent": None, "standing": {"ui": False, "ssh": False}, "rejected": [req2.id]}}
+    a = (await post(client, pem, body(inst, state=state))).json()
+    assert "support_request" not in a and (await fresh(session, SupportRequest, req2.id)).status == "rejected"
+    assert json.loads((await _instance(session, inst.id)).support_consent_json)["consent"] is None
+
+
+async def test_request_expired_and_reloaded(session, agent):
+    from datetime import datetime, timedelta
+    from manager.models import SupportRequest
+    from manager.support import service as support
+    inst, _, _ = agent
+    live = SupportRequest(instance_id=inst.id, operator="op", reason="r", kinds="ui",
+                          expires_at=datetime.utcnow() + timedelta(minutes=30))
+    session.add(live)
+    await session.commit()
+    registry.forget(inst.id)
+    await support.load_requests()
+    assert registry.known(inst.id).support_request["id"] == live.id
+
+    live.expires_at = datetime.utcnow() - timedelta(seconds=1)
+    session.add(live)
+    await session.commit()
+    await support.load_requests()
+    assert (await fresh(session, SupportRequest, live.id)).status == "expired"
+    assert registry.known(inst.id).support_request is None

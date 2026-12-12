@@ -17,9 +17,18 @@ MAX_OPEN_PER_USER sessions open at once, UI and SSH together.
 Each session has its own port, open only to the operator's IP (the address
 the request came from, unless given). Sessions expire by themselves on both
 sides; closing one early tells the instance too.
+
+The customer decides (MADMIN, page Manager): a consent for 1-24 hours or the
+standing "sempre consentita", reported in report.state.support. Without it
+opening is refused here (409) and on the instance (precondition); under a
+consent a session ends with it at the latest. An operator who needs access
+sends a request (SupportRequest), shown on the instance until the customer
+allows or refuses it.
 """
 import asyncio
+import json
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from urllib.parse import urlsplit
@@ -34,13 +43,127 @@ from core.settings.router import get_system_settings
 from manager import pki
 from manager.agents import protocol
 from manager.agents.dispatcher import queue_command, run_command
-from manager.models import Instance, SupportSession, UserSshKey
+from manager.agents.registry import registry
+from manager.models import Instance, SupportRequest, SupportSession, UserSshKey
 from . import tunnels
 
 logger = logging.getLogger("madmin_manager.support")
 
 EXPIRY_INTERVAL = 30
 MAX_OPEN_PER_USER = 4
+
+
+KIND_LABEL = {"ui": "al pannello", "ssh": "SSH"}
+
+
+def consent_of(instance: Instance) -> dict:
+    """What the instance allows, as its last report said: {consent, standing}."""
+    try:
+        data = json.loads(instance.support_consent_json or "{}")
+    except ValueError:
+        data = {}
+    return data if isinstance(data, dict) else {}
+
+
+def allowed_minutes(instance: Instance, kind: str, minutes: int) -> int:
+    """`minutes` within what the customer allowed; 409 when nothing is."""
+    allowed = protocol.support_allowance(consent_of(instance), kind)
+    if allowed is None:
+        raise HTTPException(409, f"Assistenza {KIND_LABEL[kind]} non consentita dal cliente: "
+                                 "inviare una richiesta di assistenza")
+    if allowed != float("inf"):
+        left = int((allowed - time.time()) // 60)
+        if left < protocol.SUPPORT_MINUTES_MIN:
+            raise HTTPException(409, "Il consenso del cliente scade tra meno di "
+                                     f"{protocol.SUPPORT_MINUTES_MIN} minuti: inviare una nuova richiesta")
+        minutes = min(minutes, left)
+    return minutes
+
+
+# --- Requests to the customer ---
+
+def request_out(row: SupportRequest, instance_name: str = "") -> dict:
+    d = row.model_dump()
+    d["kinds"] = [k for k in row.kinds.split(",") if k]
+    d["instance_name"] = instance_name
+    return d
+
+
+def _publish(row: SupportRequest) -> None:
+    st = registry.state(row.instance_id)
+    if row.status == "open" and row.expires_at > datetime.utcnow():
+        st.support_request = {
+            "id": row.id, "operator": row.operator, "reason": row.reason,
+            "kinds": [k for k in row.kinds.split(",") if k],
+            "expires_at": int(row.expires_at.replace(tzinfo=timezone.utc).timestamp()),
+        }
+    elif st.support_request and st.support_request["id"] == row.id:
+        st.support_request = None
+
+
+async def open_request(session, instance: Instance, operator: str, kinds: list, reason: str) -> SupportRequest:
+    now = datetime.utcnow()
+    rows = (await session.execute(select(SupportRequest).where(
+        SupportRequest.instance_id == instance.id, SupportRequest.status == "open"))).scalars().all()
+    for row in rows:
+        if row.expires_at <= now:
+            await close_request(session, row, "expired")
+        else:
+            raise HTTPException(409, f"Richiesta già aperta da {row.operator} (scade {row.expires_at:%H:%M} UTC): "
+                                     "annullarla prima")
+    row = SupportRequest(instance_id=instance.id, operator=operator, reason=reason,
+                         kinds=",".join(k for k in protocol.SUPPORT_KINDS if k in kinds),
+                         expires_at=now + timedelta(seconds=protocol.SUPPORT_REQUEST_TTL))
+    session.add(row)
+    await session.commit()
+    _publish(row)
+    registry.watch(instance.id)     # the answer comes sooner
+    logger.info("Support request %s to instance %s by %s (%s)", row.id, instance.id, operator, row.kinds)
+    return row
+
+
+async def close_request(session, row: SupportRequest, status: str) -> None:
+    if row.status != "open":
+        return
+    row.status = status
+    row.closed_at = datetime.utcnow()
+    session.add(row)
+    await session.commit()
+    _publish(row)
+
+
+async def request_answered(instance_id: str, support: dict) -> None:
+    """report.state.support against the open request (reconcile): allowed by
+    a consent that answers it or covers what it asked, refused when listed."""
+    current = registry.state(instance_id).support_request
+    if not current:
+        return
+    consent = support.get("consent") if isinstance(support.get("consent"), dict) else None
+    rejected = support.get("rejected") if isinstance(support.get("rejected"), list) else []
+    status = None
+    if current["id"] in rejected:
+        status = "rejected"
+    elif consent and (consent.get("request_id") == current["id"]
+                      or all(protocol.support_allowance(support, k) is not None for k in current["kinds"])):
+        status = "allowed"
+    if status is None:
+        return
+    async with async_session_maker() as session:
+        row = await session.get(SupportRequest, current["id"])
+        if row is not None:
+            await close_request(session, row, status)
+            logger.info("Support request %s %s by the customer", row.id, status)
+
+
+async def load_requests() -> None:
+    """At startup: the open requests go back in the answers."""
+    async with async_session_maker() as session:
+        rows = (await session.execute(select(SupportRequest).where(SupportRequest.status == "open"))).scalars().all()
+        for row in rows:
+            if row.expires_at <= datetime.utcnow():
+                await close_request(session, row, "expired")
+            else:
+                _publish(row)
 
 
 async def check_limit(session, operator: str, replacing_on: Optional[str] = None) -> None:
@@ -107,6 +230,7 @@ async def _start(row: SupportSession) -> None:
 
 async def open_ui(session, instance: Instance, operator: str, minutes: int,
                   allowed_ip: str, reason: str) -> dict:
+    minutes = allowed_minutes(instance, "ui", minutes)
     port = await _allocate_port(session)
     data = await run_command(session, instance.id, protocol.CMD_SUPPORT_UI_OPEN,
                              {"minutes": minutes}, operator=operator)
@@ -131,16 +255,18 @@ def _ui_url(host: str, port: int, data: dict) -> str:
 
 
 async def new_ticket(session, row: SupportSession, operator: str) -> dict:
+    instance = await session.get(Instance, row.instance_id)
+    left = max(protocol.SUPPORT_MINUTES_MIN, int((row.expires_at - datetime.utcnow()).total_seconds() // 60))
+    minutes = allowed_minutes(instance, "ui", left)
     data = await run_command(session, row.instance_id, protocol.CMD_SUPPORT_UI_OPEN,
-                             {"username": row.username,
-                              "minutes": max(5, int((row.expires_at - datetime.utcnow()).total_seconds() // 60))},
-                             operator=operator)
+                             {"username": row.username, "minutes": minutes}, operator=operator)
     host = await _support_host(session)
     return {"url": _ui_url(host, row.port, data), "ticket_ttl": data.get("ticket_ttl")}
 
 
 async def open_ssh(session, instance: Instance, operator: str, minutes: int,
                    allowed_ip: str, reason: str, key: UserSshKey, replace: bool = False) -> dict:
+    minutes = allowed_minutes(instance, "ssh", minutes)
     expires_at = datetime.now(timezone.utc) + timedelta(minutes=minutes)
     public_key = key.public_key
     # Validated before anything changes on the instance
@@ -246,6 +372,11 @@ async def expiry_task() -> None:
                 ))).scalars().all()
                 for row in rows:
                     await close(session, row, by="manager", status="expired")
+                requests = (await session.execute(select(SupportRequest).where(
+                    SupportRequest.status == "open", SupportRequest.expires_at <= datetime.utcnow(),
+                ))).scalars().all()
+                for req in requests:
+                    await close_request(session, req, "expired")
         except asyncio.CancelledError:
             raise
         except Exception:

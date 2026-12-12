@@ -26,7 +26,7 @@ from manager.agents.dispatcher import check_capability, queue_command
 from manager.agents.registry import registry
 from manager.models import (AgentCertificate, Backup, Command, EnrollmentRequest, EnrollmentToken, Finding,
                         Instance, InstanceAddress, InstanceGroup, InstanceInventory, InventoryChange, License,
-                        SupportSession)
+                        SupportRequest, SupportSession)
 from manager import groups as manager_groups, scope
 from manager.registration import check_external_ref, check_labels, instance_by_ref
 from .service import clone_suspects, resume_instance, revoke_instance, suspend_instance
@@ -39,6 +39,20 @@ def _json(raw: str, default):
         return json.loads(raw) if raw else default
     except ValueError:
         return default
+
+
+def support_out(i: Instance) -> dict:
+    """What the customer allows (its last report) and the open request:
+    allowed.<kind> = "standing", the consent's end (epoch) or None."""
+    consent = _json(i.support_consent_json, {})
+    if not isinstance(consent, dict):
+        consent = {}
+    allowed = {}
+    for kind in protocol.SUPPORT_KINDS:
+        until = protocol.support_allowance(consent, kind)
+        allowed[kind] = None if until is None else ("standing" if until == float("inf") else int(until))
+    known = registry.known(i.id)
+    return {"allowed": allowed, "request": known.support_request if known else None}
 
 
 def instance_out(i: Instance, detail: bool = False) -> dict:
@@ -57,6 +71,7 @@ def instance_out(i: Instance, detail: bool = False) -> dict:
         "capabilities": dict(conn.capabilities) if conn else _json(i.capabilities_json, {}),
         "features": sorted(conn.features) if conn else _json(i.features_json, []),
         "stats": _json(i.stats_json, {}),
+        "support": support_out(i),
     }
     if detail:
         out["facts"] = _json(i.facts_json, {})
@@ -479,8 +494,8 @@ async def delete_instance(instance_id: str, session: AsyncSession = Depends(get_
     await delete_instance_backups(session, instance.id)
     # Every table with a foreign key to instance.id (enrollment requests: the
     # approved one that created it, history only once the instance is gone)
-    for model in (InstanceAddress, AgentCertificate, Command, License, SupportSession, EnrollmentRequest,
-                  InstanceInventory, InventoryChange, Finding):
+    for model in (InstanceAddress, AgentCertificate, Command, License, SupportSession, SupportRequest,
+                  EnrollmentRequest, InstanceInventory, InventoryChange, Finding):
         await session.execute(delete(model).where(model.instance_id == instance.id))
     await session.execute(delete(EnrollmentToken).where(EnrollmentToken.reenroll_instance_id == instance.id))
     await session.delete(instance)

@@ -78,6 +78,9 @@ class AgentState:
     want: dict = field(default_factory=dict)
     watched_until: float = 0.0
     session_wanted_until: float = 0.0
+    # An operator's open support request, sent in every answer until it is
+    # closed (answer.support_request): {id, operator, reason, kinds, expires_at}
+    support_request: Optional[dict] = None
     # Fine stats history from the last report that carried one: (monotonic, hours, data)
     stats_detail: Optional[tuple] = None
     session: Optional[AgentSession] = None

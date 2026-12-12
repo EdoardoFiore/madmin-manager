@@ -32,6 +32,29 @@ export function onlineBadge(inst) {
         : '<span class="badge bg-danger-lt"><span class="status-dot bg-danger me-1"></span>Offline</span>';
 }
 
+/** Kinds of support access, as the customer allows them. */
+export const SUPPORT_KIND_LABELS = { ui: 'UI', ssh: 'SSH' };
+
+/**
+ * What the customer allows (instance.support.allowed: per kind "standing",
+ * the consent's end in epoch seconds, or null). Empty when nothing is.
+ */
+export function consentBadge(inst, { empty = '' } = {}) {
+    const allowed = inst.support?.allowed || {};
+    const parts = [];
+    for (const [kind, label] of Object.entries(SUPPORT_KIND_LABELS)) {
+        const v = allowed[kind];
+        if (v === 'standing') {
+            parts.push(`<span class="badge bg-purple-lt" title="Il cliente ha scelto «sempre consentita»">${label} sempre</span>`);
+        } else if (typeof v === 'number' && v * 1000 > Date.now()) {
+            const until = new Date(v * 1000).toLocaleString('it-IT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+            parts.push(`<span class="badge bg-green-lt" title="Consenso del cliente">${label} fino alle ${escapeHtml(until)}</span>`);
+        }
+    }
+    if (inst.support?.request) parts.push('<span class="badge bg-yellow-lt" title="Richiesta di assistenza in attesa del cliente">richiesta in attesa</span>');
+    return parts.length ? parts.join(' ') : empty;
+}
+
 export function commandStatusBadge(status) {
     const cls = { queued: 'bg-secondary-lt', sent: 'bg-info-lt', running: 'bg-primary-lt', done: 'bg-success-lt',
                   failed: 'bg-danger-lt', expired: 'bg-warning-lt' }[status] || 'bg-secondary-lt';

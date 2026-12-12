@@ -205,7 +205,7 @@ class FakeAgent:
     """Speaks protocol v1 like a MADMIN agent: enrollment with a CSR, reports
     over mTLS, the session channel on request."""
 
-    CAPS = {"agent.ping": 1, "backup.run": 1, "support.ui.open": 1, "support.ui.close": 1}
+    CAPS = {"agent.ping": 1, "backup.run": 1, "support.ui.open": 2, "support.ui.close": 1}
     FEATURES: list = []
 
     def __init__(self, token: str, workdir: Path, facts: dict):
@@ -222,6 +222,8 @@ class FakeAgent:
         self.instance_id = None
         self.results = []      # [{id, result}] until acknowledged
         self.running = []
+        # state.support beyond the open accesses: {consent, standing, rejected}
+        self.support = {"consent": None, "standing": {"ui": False, "ssh": False}, "rejected": []}
 
     # TLS
     def _ctx(self, client_cert=True) -> ssl.SSLContext:
@@ -287,7 +289,8 @@ class FakeAgent:
         body = {"v": 1, "instance_id": self.instance_id, "revision_min": 1, "revision_max": 1, "seq": self.seq,
                 "caps_digest": self.caps_digest, "facts_digest": self.facts_digest,
                 "stats": {"cpu_percent": 2.5, "mem_percent": 30.0, "disk_percent": 41.0},
-                "state": {"commands": {"running": list(self.running)}, "support": {"ui": [], "ssh": {"open": False}},
+                "state": {"commands": {"running": list(self.running)},
+                          "support": {"ui": [], "ssh": {"open": False}, **self.support},
                           "licenses": [], "ca": []},
                 "results": list(self.results)}
         if lists:

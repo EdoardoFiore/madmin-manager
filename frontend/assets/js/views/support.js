@@ -7,7 +7,7 @@ import { apiGet, apiPost, apiDelete } from '../api.js';
 import { escapeHtml, showToast, confirmDialog, actionAttrs, registerActions } from '../utils.js';
 import { checkPermission, getUser } from '../app.js';
 import { fmtDate, relTime, formModal, formData, field, notice, confirmAction, otpField } from './manager-common.js';
-import { sessionTable } from './instances.js';
+import { sessionTable, requestTable } from './instances.js';
 
 let containerEl = null;
 
@@ -35,8 +35,9 @@ export async function render(container) {
     containerEl = container;
     const manage = checkPermission('manager.manage');
     const me = getUser()?.username;
-    const [rows, mine, all] = await Promise.all([
+    const [rows, requests, mine, all] = await Promise.all([
         apiGet('/support'),
+        apiGet('/support/requests?status=open'),
         manage ? apiGet('/me/ssh-keys') : Promise.resolve([]),
         apiGet('/ssh-keys'),
     ]);
@@ -48,6 +49,7 @@ export async function render(container) {
             <div class="card-header"><h3 class="card-title">Sessioni di supporto aperte</h3>
                 <div class="card-actions text-muted small">Per aprirne una: Istanze → istanza → Supporto</div></div>
             ${sessionTable(rows, true)}
+            ${requestTable(requests, true)}
         </div>
         ${manage ? `
         <div class="card mb-3">

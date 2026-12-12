@@ -4,6 +4,7 @@ run when that state changes (and every RECONCILE_EVERY): there are no events,
 what must not drift is compared with the state.
 
 - support: open sessions the instance no longer has are closed (expired);
+  the open support request is closed when the customer allowed or refused it;
 - licenses: an active license whose valid token the instance does not hold
   gets a fresh token, unless an install is on its way or just finished.
 
@@ -36,6 +37,8 @@ async def reconcile(instance_id: str, state) -> None:
         return
     if isinstance(state.get("support"), dict):
         await _support(instance_id, state["support"])
+        from manager.support.service import request_answered
+        await request_answered(instance_id, state["support"])
     if isinstance(state.get("licenses"), list):
         await _licenses(instance_id, {str(x) for x in state["licenses"][:1000]})
 
@@ -44,6 +47,10 @@ async def _support(instance_id: str, support: dict) -> None:
     from manager.support.service import close
     ui = support.get("ui") if isinstance(support.get("ui"), list) else None
     ssh = support.get("ssh") if isinstance(support.get("ssh"), dict) else None
+    # An agent that reports consent: a kind it no longer allows is closed
+    # here too (its tunnel), not only on the instance
+    consent_aware = "consent" in support or "standing" in support
+    allowed = {k: protocol.support_allowance(support, k) is not None for k in protocol.SUPPORT_KINDS}
     async with async_session_maker() as session:
         rows = (await session.execute(select(SupportSession).where(
             SupportSession.instance_id == instance_id, SupportSession.status == "open"
@@ -53,7 +60,8 @@ async def _support(instance_id: str, support: dict) -> None:
             if row.created_at > recent:
                 continue
             gone = (row.kind == "ui" and ui is not None and row.username not in ui) or \
-                   (row.kind == "ssh" and ssh is not None and not ssh.get("open"))
+                   (row.kind == "ssh" and ssh is not None and not ssh.get("open")) or \
+                   (consent_aware and not allowed.get(row.kind, False))
             if gone:
                 logger.info("Instance %s: support session %s no longer open there", instance_id, row.id)
                 await close(session, row, by="instance", status="expired")

@@ -88,6 +88,9 @@ class Instance(SQLModel, table=True):
     stats_json: str = Field(default="{}")
     # Coarse resource and traffic history of the last 24 hours (report.stats_history)
     stats_history_json: str = Field(default="{}")
+    # Support access the customer allows, as the last report said
+    # (report.state.support without the open accounts): {consent, standing}
+    support_consent_json: str = Field(default="{}")
 
     # Passphrase the instance encrypts its manager backups with (encrypted here
     # with the data key): kept across re-enrollments, so old backups restore
@@ -259,6 +262,23 @@ class License(SQLModel, table=True):
     created_by: str = Field(default="", max_length=100)
     created_at: datetime = Field(default_factory=datetime.utcnow)
     revoked_at: Optional[datetime] = Field(default=None)
+
+
+class SupportRequest(SQLModel, table=True):
+    """An operator asks the customer for support access: sent in the report
+    answers until the customer allows (consent) or refuses it, or it expires
+    (protocol.SUPPORT_REQUEST_TTL). One open request per instance."""
+    __tablename__ = "support_request"
+
+    id: str = Field(default_factory=_uuid, primary_key=True, max_length=36)
+    instance_id: str = Field(foreign_key="instance.id", index=True, max_length=36)
+    operator: str = Field(max_length=100)
+    reason: str = Field(default="", max_length=500)
+    kinds: str = Field(max_length=20)               # "ui", "ssh" or "ui,ssh"
+    status: str = Field(default="open", max_length=10, index=True)  # open | allowed | rejected | expired | cancelled
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    expires_at: datetime
+    closed_at: Optional[datetime] = Field(default=None)
 
 
 class SupportSession(SQLModel, table=True):

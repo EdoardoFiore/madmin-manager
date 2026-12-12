@@ -206,6 +206,80 @@ async def test_unused_session_is_closed_by_the_manager(admin, agent):
         await ws.close()
 
 
+# --- support: the customer's consent ---
+
+def _requests(admin, agent):
+    return {r["id"]: r for r in api("GET", f"/api/instances/{agent.instance_id}/support/requests", admin,
+                                    expect=200)[1]}
+
+
+def test_support_refused_without_consent(admin, agent):
+    agent.report()
+    assert _instance(admin, agent)["support"]["allowed"] == {"ui": None, "ssh": None}
+    status, out = api("POST", f"/api/instances/{agent.instance_id}/support/ui", admin,
+                      {"minutes": 30, "reason": "e2e no consent", "totp": "000000"})
+    # refused before the 2FA code is checked (no code spent, no failed attempt)
+    assert status == 409 and "non consentita" in out["detail"], out
+    assert not [s for s in api("GET", f"/api/instances/{agent.instance_id}/support", admin, expect=200)[1]
+                if s["status"] == "open"]
+
+
+def test_support_request_rejected_then_allowed(admin, agent):
+    path = f"/api/instances/{agent.instance_id}/support/requests"
+    _, req = api("POST", path, admin, {"kinds": ["ui"], "reason": "e2e request"}, expect=201)
+    assert req["status"] == "open" and req["kinds"] == ["ui"]
+    assert api("POST", path, admin, {"kinds": ["ssh"], "reason": "e2e second"})[0] == 409   # one open
+    assert api("POST", path, admin, {"kinds": ["rdp"], "reason": "e2e bad kind"})[0] == 422
+
+    _, ans, _ = agent.report()
+    sent = ans["support_request"]
+    assert sent["id"] == req["id"] and sent["kinds"] == ["ui"] and sent["operator"]
+    assert sent["expires_at"] > time.time() and ans["next_in"] <= 10
+    assert _instance(admin, agent)["support"]["request"]["id"] == req["id"]
+
+    # refused on the instance: listed in state.support.rejected
+    agent.support["rejected"] = [req["id"]]
+    _, ans, _ = agent.report()
+    assert _requests(admin, agent)[req["id"]]["status"] == "rejected"
+    assert "support_request" not in agent.report()[1]
+
+    # a new request answered by a consent
+    _, req2 = api("POST", path, admin, {"kinds": ["ui", "ssh"], "reason": "e2e again"}, expect=201)
+    assert agent.report()[1]["support_request"]["id"] == req2["id"]
+    until = int(time.time()) + 3600
+    agent.support["consent"] = {"ui": True, "ssh": False, "until": until, "request_id": req2["id"]}
+    agent.report()
+    assert _requests(admin, agent)[req2["id"]]["status"] == "allowed"
+    allowed = _instance(admin, agent)["support"]["allowed"]
+    assert allowed == {"ui": until, "ssh": None}
+
+    # standing: always allowed
+    agent.support["standing"] = {"ui": False, "ssh": True}
+    agent.report()
+    assert _instance(admin, agent)["support"]["allowed"]["ssh"] == "standing"
+
+    # withdrawn
+    agent.support.update(consent=None, standing={"ui": False, "ssh": False})
+    agent.report()
+    assert _instance(admin, agent)["support"]["allowed"] == {"ui": None, "ssh": None}
+
+
+def test_support_request_cancelled(admin, agent):
+    _, req = api("POST", f"/api/instances/{agent.instance_id}/support/requests", admin,
+                 {"kinds": ["ssh"], "reason": "e2e cancel"}, expect=201)
+    assert agent.report()[1]["support_request"]["id"] == req["id"]
+    assert api("POST", f"/api/support/requests/{req['id']}/cancel", admin, expect=200)[1]["status"] == "cancelled"
+    assert api("POST", f"/api/support/requests/{req['id']}/cancel", admin)[0] == 409
+    assert "support_request" not in agent.report()[1]
+    assert req["id"] not in {r["id"] for r in api("GET", "/api/support/requests?status=open", admin, expect=200)[1]}
+
+
+def test_support_request_only_for_superusers(tree, agent):
+    path = f"/api/instances/{agent.instance_id}/support/requests"
+    assert api("POST", path, tree["tokens"]["partner"], {"kinds": ["ui"], "reason": "e2e partner"})[0] == 403
+    assert api("POST", "/api/support/requests/x/cancel", tree["tokens"]["partner"])[0] == 403
+
+
 # --- suspension, rate limit, revocation (a second instance: its own rate bucket) ---
 
 @pytest.fixture(scope="module")
