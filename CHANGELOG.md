@@ -8,6 +8,15 @@ All notable changes to MADMIN Manager. Versions follow [Semantic Versioning](htt
 
 Every block of work that is pushed bumps the version (`MANAGER_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. The manager is updated by rerunning `setup-manager.sh` from a checkout of the version (schema steps run at startup). The wire protocol has its own versioning (`docs/PROTOCOL.md`), the MADMIN instances theirs (MADMIN `CHANGELOG.md`).
 
+## [1.13.1] - 2026-12-12
+
+No change to the manager itself.
+
+### Tests
+- Test suite run by GitHub Actions, laid out as MADMIN's (`tests/README.md`):
+  - `ci.yml`: lint, `protocol.py` identical to MADMIN's (branch in the repository variable `MADMIN_REF`, default `feat/madmin-2`), unit tests (Python 3.12 with `requirements.lock`, 3.14 without), database tests on a PostgreSQL 16 service (schema steps from nothing and twice over the current schema, command delivery, agent authentication, scope, the report through the app);
+  - `e2e.yml`: `setup-manager.sh` on a clean runner, then the installed system (service hardening, file modes, nginx), every GET route by role, enrollment and the report with a fake agent holding a real client certificate (commands, session channel, suspension, revocation, rate limit), the provisioning API, a rerun of the setup; then the SPA in Playwright.
+
 ## [1.13.0] - 2026-12-12
 
 Protocol v1 rewritten in place (no manager was in production): **instances before MADMIN 2.43.0 no longer talk to this manager**. The MADMIN 1.5.x line moves to MADMIN 2 by replacing the VM; test instances enroll again.
