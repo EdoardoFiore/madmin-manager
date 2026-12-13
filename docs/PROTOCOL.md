@@ -139,7 +139,7 @@ Refusals:
 ```json
 "state": {
   "support": {"ui": ["mgr-..."], "ssh": {"open": true, "expires_at": 1730000000},
-              "consent": {"ui": true, "ssh": false, "until": 1730003600, "request_id": "..."},
+              "consent": {"ui": true, "ssh": false, "until": 1730003600, "request_id": "...", "reason": "..."},
               "standing": {"ui": false, "ssh": false}, "rejected": ["<request id>"]},
   "licenses": ["<license id>"],
   "commands": {"running": ["<cmd id>"]},
@@ -248,7 +248,7 @@ There is no restore command: the manager keeps the archives, it never writes a c
 
 The customer decides, on the instance (MADMIN page Manager, superusers, password and 2FA again):
 
-- `consent`: UI and/or SSH for 1–24 hours (`SUPPORT_CONSENT_HOURS_MAX`), withdrawn at any time;
+- `consent`: UI and/or SSH for 1–24 hours (`SUPPORT_CONSENT_HOURS_MAX`), withdrawn at any time, with an optional `reason` (at most `SUPPORT_REASON_MAX` = 500; the request's by default). The operator who opens access under it does not give a reason again: the manager uses this one unless the operator writes another;
 - `standing`: UI and/or SSH allowed until changed ("sempre consentita").
 
 `protocol.support_allowance(state.support, kind)` gives, on both sides, until when a kind is allowed: infinity with `standing`, the consent's `until`, or nothing. Without it the manager refuses to open (409, before the operator's 2FA code is checked) and the agent refuses `support.ui.open` / `support.ssh.grant` (`precondition`). Under a consent the account and the SSH grant expire with it at the latest: the manager clips the minutes, the agent too. When the consent ends (expiry, withdrawal, a narrower consent) the agent removes the accounts and the grant of the kinds no longer allowed, closes the session channel if nothing is left, and reports at once; the manager closes the support sessions and their tunnels.
