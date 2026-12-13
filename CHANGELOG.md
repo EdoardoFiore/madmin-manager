@@ -8,6 +8,19 @@ All notable changes to MADMIN Manager. Versions follow [Semantic Versioning](htt
 
 Every block of work that is pushed bumps the version (`MANAGER_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. The manager is updated by rerunning `setup-manager.sh` from a checkout of the version (schema steps run at startup). The wire protocol has its own versioning (`docs/PROTOCOL.md`), the MADMIN instances theirs (MADMIN `CHANGELOG.md`).
 
+## [1.20.0] - 2026-12-13
+
+Release repository access, automatic suspension, fleet view of the updates. Schema step 0015. Rerun `setup-manager.sh` (nginx `/repo/`).
+
+### Added
+- Setting **Repository delle release → Accesso** (`repo_access`): *Solo istanze registrate* (default) or *Pubblico*. Public: `/repo/index.json`, `.sig` and the listed releases without a client certificate (a standalone MADMIN that chose this repository); anonymous downloads logged with the address. A certificate presented but not valid gets 403, never the anonymous answer; `/repo/renew` always needs the repository certificate.
+- **Automatic suspension** (`update_auto_hold_percent`, default 10 %, 0 = off): when at least that share of the instances of rings 0–1 that tried a release report its automatic update rolled back or failed, the release is held for 7 days (`hold_by auto`, badge "diffusione sospesa (automatica)") and the operators get an e-mail. Once per release: after Riprendi it is not held again.
+- View **Aggiornamenti** (`GET /api/updates/fleet`, scope-filtered): instances supported / expiring / past the end of support / outside the index, security releases not installed yet, automatic updates planned and failed, releases on hold, instances per version.
+
+### Changed
+- nginx: `/repo/` passes requests without a certificate to the backend (which decides) and allows 4 parallel connections per address.
+- Docs: PROTOCOL `/repo/` public access and the layout of a custom repository; ROADMAP 6.4.2 tested, 6.4.3a.
+
 ## [1.19.0] - 2026-12-13
 
 Automatic updates of the instances (MADMIN 2.49.0). Schema step 0014.
