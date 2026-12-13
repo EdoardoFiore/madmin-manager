@@ -50,7 +50,9 @@ backend/
                      opening asks a fresh TOTP code, max 4 open sessions per user)
     keys/            users' SSH public keys for support, approved by another superuser (CLI python -m manager.keys)
     releases/        signed MADMIN releases, instance updates, rescue; index.py (signed release index),
-                     repo.py (/repo/: index, listed releases, repository certificate renewal)
+                     repo.py (/repo/: index, listed releases, repository certificate renewal;
+                     without a certificate only with repo_access = public), autohold.py (automatic
+                     suspension), fleet.py (view Aggiornamenti)
 frontend/            MADMIN SPA shell; views: dashboard, instances (detail tabs), support, licenses,
                      enrollment, users, logs, settings; views/manager-common.js
 docs/PROTOCOL.md     wire protocol (the contract with MADMIN)
@@ -74,9 +76,9 @@ scripts/manager-restore.sh      restore onto a freshly installed manager
 - **Commands are persisted** and delivered in the answers; one the next report neither runs nor answers is sent again; the agent dedupes by id. Credentials in results (tickets) are returned to the caller and redacted before storage (`dispatcher._redact`). `queue_command` never waits; `run_command`/`send_ephemeral` use the session.
 - **One protocol file**, copied identically, with capability negotiation: the UI/API refuses (409) commands the agent's last report does not advertise.
 - Single uvicorn worker (registry, waiters, support listeners in process). Service runs as user `madmin-manager` with `ProtectSystem=strict`.
-- nginx: the UI server returns 404 for `/agent/` and `/repo/` and blanks `X-SSL-Client-*`; the agent server serves only `/agent/` and `/repo/`.
+- nginx: the UI server returns 404 for `/agent/` and `/repo/` and blanks `X-SSL-Client-*`; the agent server serves only `/agent/` and `/repo/`. `/repo/` lets requests without a certificate through to the backend, which refuses them unless `repo_access` is public; a certificate presented but not valid is never served as anonymous.
 - **The manager never signs releases or the release index.** It exports the index draft, an operator signs it offline (MADMIN `scripts/sign-index.sh`), the upload is verified with the settings' release keys (`releases/index.py`) and needs a higher serial; once there is an index it decides the channel of a release (copied to `Release.channel` at upload, PATCH refused). Release + index are signed together (`sign-release.sh --index`) and uploaded together. `/repo/` serves only releases the current index lists and has not withdrawn; updates and rescue installs outside the index are refused (409), the instance would refuse them anyway.
-- **Automatic updates are the instance's.** It picks the security / end-of-support release from the signed index and installs it in its night window; the manager only sends `updates {ring, hold}` (ring from `update_rings` and the `canary` label, hold ≤ 7 days after publication, enforced by the instance). Never a way for the manager to stop a security update for good or to push a release outside the index.
+- **Automatic updates are the instance's.** It picks the security / end-of-support release from the signed index and installs it in its night window; the manager only sends `updates {ring, hold}` (ring from `update_rings` and the `canary` label, hold ≤ 7 days after publication, enforced by the instance). Never a way for the manager to stop a security update for good or to push a release outside the index. Failures in rings 0-1 hold a release automatically (`releases/autohold.py`, once per release, same 7-day cap).
 - **Two server certificates**: the agent server always uses the one of the manager CA (`pki/server.pem`); an operator's certificate goes only on the UI server (`ui-tls/`). The service never gets the right to run nginx or systemctl: it writes `ui-tls/reload` and a root path unit reloads.
 
 ## Enrollment paths
