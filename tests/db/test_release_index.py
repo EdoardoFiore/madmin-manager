@@ -73,14 +73,41 @@ async def test_upload_serial_and_draft(session):
     with pytest.raises(release_index.IndexRefused, match="non superiore"):
         await upload(session, entry(rel.id, b"release one"), serial=row.serial)
 
+    # the index decides the channel
+    assert (await fresh_release(session, rel.id)).channel == "stable"
+
     rel2 = await store_release(session, b"release two")
     draft = await release_index.draft(session)
     assert draft["serial"] == row.serial + 1
     by_id = {e["release_id"]: e for e in draft["releases"]}
-    # kept as signed (security), channel from the release here; the new one with defaults
-    assert by_id[rel.id]["security"] == "high" and by_id[rel.id]["channel"] == "candidate"
-    assert by_id[rel2.id]["file_size"] == len(b"release two") and by_id[rel2.id]["security"] == "none"
+    # kept as signed; the new one with defaults
+    assert by_id[rel.id]["security"] == "high" and by_id[rel.id]["channel"] == "stable"
+    assert by_id[rel2.id]["file_size"] == len(b"release two") and by_id[rel2.id]["channel"] == "candidate"
     protocol.parse_index(json.dumps(draft).encode())
+    # promotion and withdrawal of a listed release; an unlisted one first needs its index
+    with pytest.raises(release_index.IndexRefused, match="caricarla prima"):
+        await release_index.draft(session, promote=rel2.id)
+    _, raw = await upload(session, *by_id.values())
+    promoted = await release_index.draft(session, promote=rel2.id)
+    assert next(e for e in promoted["releases"] if e["release_id"] == rel2.id)["channel"] == "stable"
+    gone = await release_index.draft(session, withdraw=rel.id)
+    assert next(e for e in gone["releases"] if e["release_id"] == rel.id)["withdrawn"] is True
+    assert await release_index.check_expiry(session) is None      # 120 days left
+
+
+async def fresh_release(session, rid):
+    stmt = select(Release).where(Release.id == rid).execution_options(populate_existing=True)
+    return (await session.execute(stmt)).scalar_one()
+
+
+async def test_channel_changes_only_through_the_index(session):
+    from manager.releases.router import ReleasePatch, patch_release
+    from fastapi import HTTPException
+    rel = await store_release(session, b"patch me")
+    await upload(session, entry(rel.id, b"patch me"))
+    with pytest.raises(HTTPException) as e:
+        await patch_release(rel.id, ReleasePatch(channel="candidate"), session=session, user=None)
+    assert e.value.status_code == 409
 
 
 async def test_releases_outside_the_index_are_refused(session):
