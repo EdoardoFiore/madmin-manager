@@ -105,7 +105,7 @@ export async function render(container) {
                     <td class="text-end">${manage ? `<div class="btn-list flex-nowrap justify-content-end">
                         ${idx && !entry(r.id) ? '<span class="badge bg-warning-lt" title="Non installabile finché un indice firmato non la elenca">fuori indice</span>' : ''}
                         ${idx && entry(r.id)?.withdrawn ? '<span class="badge bg-secondary-lt">ritirata</span>' : ''}
-                        ${held(r) ? `<span class="badge bg-orange-lt" title="Le istanze non la installano da sole fino al ${escapeHtml(fmtDate(r.hold_until))} (${escapeHtml(r.hold_by)}); al massimo 7 giorni dall'uscita">diffusione sospesa</span>
+                        ${held(r) ? `<span class="badge bg-orange-lt" title="Le istanze non la installano da sole fino al ${escapeHtml(fmtDate(r.hold_until))} (${r.hold_by === 'auto' ? 'automaticamente, troppi fallimenti nei primi turni' : escapeHtml(r.hold_by)}); al massimo 7 giorni dall'uscita">diffusione sospesa${r.hold_by === 'auto' ? ' (automatica)' : ''}</span>
                             <button class="btn btn-sm btn-outline-secondary" ${actionAttrs('releaseResume', r.id)}>Riprendi</button>`
                             : idx && entry(r.id) && !entry(r.id).withdrawn && r.channel === 'stable'
                             ? `<button class="btn btn-sm btn-outline-warning" ${actionAttrs('releaseHold', r.id)} title="Ferma le installazioni automatiche (sicurezza, fine supporto) di questa release">Sospendi diffusione</button>` : ''}
