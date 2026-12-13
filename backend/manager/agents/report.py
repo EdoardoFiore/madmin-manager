@@ -43,7 +43,7 @@ from core.database import async_session_maker, get_session
 from core.http import get_client_ip
 
 from manager import pki
-from manager.instances.service import apply_facts, forget_managed_data, record_addresses
+from manager.instances.service import apply_facts, close_support_sessions, forget_managed_data, record_addresses
 from . import dispatcher, protocol
 from .auth import authenticate
 from .reconcile import reconcile
@@ -256,6 +256,7 @@ async def report(request: Request, session: AsyncSession = Depends(get_session))
         instance.link_mode = mode
         if presence:
             await forget_managed_data(session, instance)
+            await close_support_sessions(session, instance.id, "instance")
         else:
             instance.facts_digest = ""   # back to managed: the whole facts again
     want: dict = {}
@@ -388,6 +389,8 @@ async def report(request: Request, session: AsyncSession = Depends(get_session))
         answer["ca_bundle"] = bundle
     want.update(st.want)
     st.want = {}
+    if presence:
+        want.pop(protocol.WANT_STATS_DETAIL, None)   # not shared
     if want:
         answer["want"] = want
     if not presence:
