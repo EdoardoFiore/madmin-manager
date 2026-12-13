@@ -8,6 +8,18 @@ All notable changes to MADMIN Manager. Versions follow [Semantic Versioning](htt
 
 Every block of work that is pushed bumps the version (`MANAGER_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. The manager is updated by rerunning `setup-manager.sh` from a checkout of the version (schema steps run at startup). The wire protocol has its own versioning (`docs/PROTOCOL.md`), the MADMIN instances theirs (MADMIN `CHANGELOG.md`).
 
+## [1.16.0] - 2026-12-13
+
+Link modes (MADMIN 2.46.0). Schema step 0013 (`instance.link_mode`, `instance.left_at`, `agent_certificate.scope`).
+
+### Added
+- **Presence only**: an instance whose customer chose it (report `mode: presence`) shares name, hostname, version, kernel and address, reports every `presence_interval` (15 minutes) and runs only licenses and relocation. On entering it the manager drops what only a managed instance shares: facts beyond those, machine-id, stats and their history, inventory and its changes, findings, interface addresses, the support consent. Backups, support (requests and access), OS actions, updates and rollouts are refused with 409 or skipped by the schedulers; a command queued before the change fails with `precondition`. Badge «Solo presenza», a status filter, and a detail limited to overview, addresses, licenses and commands.
+- **Leaving keeping the repository**: `POST /agent/unenroll {keep_repo: true, csr}` marks the instance `disconnected` («Scollegata») and answers with a certificate of scope `repo`, refused everywhere under `/agent/` (for the release repository of 6.4). Without `keep_repo` the instance is decommissioned as before. Both drop the same data as presence only and record when the instance left.
+
+### Changed
+- Licenses of an instance that leaves or is revoked are deactivated, and the renewal skips instances no longer active.
+- A new enrollment of a known instance resets its link mode and revokes a repository certificate.
+
 ## [1.15.1] - 2026-12-13
 
 ### Fixed
