@@ -53,7 +53,7 @@ def test_refused(key):
         (make_index(expires=-1), None, pem(key), 1, "scadenza precedente"),
         (make_index(channel="beta"), None, pem(key), 1, "channel"),
         (b"\xff" + raw, None, pem(key), 1, "UTF-8"),
-        (raw, b"x" * 2000, pem(key), 1, "troppo grande"),
+        (raw, b"x" * (release_index.SIG_MAX + 1), pem(key), 1, "troppo grande"),
     ]
     for data, sig, keys, serial, why in cases:
         with pytest.raises(release_index.IndexRefused, match=why):

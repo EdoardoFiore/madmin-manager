@@ -42,6 +42,11 @@ jobs:
       - name: manager.test
         run: echo "127.0.0.1 manager.test" | sudo tee -a /etc/hosts
 
+      # A runner once had 443 taken by another process (nginx: bind failed):
+      # say who, so a red run is not taken for an installer bug
+      - name: Ports 443 and 8443 free
+        run: sudo ss -ltnp '( sport = :443 or sport = :8443 )' | tee /dev/stderr | awk 'NR > 1 { busy = 1 } END { exit busy }' || echo "::warning::port 443/8443 already in use on this runner"
+
       - name: Install MADMIN Manager
         run: |
           sudo MADMIN_MANAGER_ADMIN_PASSWORD="$MANAGER_E2E_PASSWORD" bash scripts/setup-manager.sh \
