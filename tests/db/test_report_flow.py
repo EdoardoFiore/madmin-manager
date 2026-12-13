@@ -278,6 +278,12 @@ async def test_presence_keeps_only_what_is_shared(client, session, agent):
     session.add(Finding(instance_id=inst.id, advisory_id="CVE-1", kind="os", package="p"))
     await session.commit()
     stale = await dispatcher.queue_command(session, inst.id, protocol.CMD_BACKUP_RUN, {}, operator="op")
+    from datetime import datetime, timedelta
+    from manager.models import SupportRequest
+    req = SupportRequest(instance_id=inst.id, operator="op", reason="r", kinds="ui",
+                         expires_at=datetime.utcnow() + timedelta(minutes=30))
+    session.add(req)
+    await session.commit()
 
     facts = {**FACTS, "version": "2.46.0"}
     r = await post(client, pem, body(inst, mode=protocol.MODE_PRESENCE, facts_digest="facts-2", facts=facts,
@@ -297,6 +303,7 @@ async def test_presence_keeps_only_what_is_shared(client, session, agent):
     # A command queued before the change is not sent: it fails at once
     got = await fresh(session, Command, stale.id)
     assert got.status == "failed" and got.error_code == protocol.ERR_PRECONDITION
+    assert (await fresh(session, SupportRequest, req.id)).status == "cancelled"
 
     # Nothing pending any more: the presence interval
     a = (await post(client, pem, body(inst, mode=protocol.MODE_PRESENCE, facts_digest="facts-2"))).json()
