@@ -506,6 +506,101 @@ def index_expired(index: Dict[str, Any], now: Optional[float] = None) -> bool:
     return iso_time(index["expires"]) <= (time.time() if now is None else now)
 
 
+# --- Index draft: fixes suggested by the manager ---
+#
+# The draft the manager exports may carry, next to the index fields, the
+# vulnerabilities of the MADMIN venv its scans found on the instances (status
+# "Serve release MADMIN"):
+#   suggested_fixes  [{id, component (python:<name>), severity,
+#                      fixed_version, instances}]
+# It is never part of a signed index (the instances, and a public repository,
+# must not get the fleet's findings): sign-release.sh --index turns the ones
+# the new release fixes (fixes_for: the manifest's python version not lower
+# than fixed_version) into the entry's fixes and drops the list, sign-index.sh
+# drops it, and the manager refuses an index that still carries it.
+
+DRAFT_SUGGESTED = "suggested_fixes"
+DRAFT_SUGGESTED_MAX = 2000
+_SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3, "unknown": 4}
+_PY_VERSION_RE = re.compile(
+    r"^v?(\d+(?:\.\d+)*)"
+    r"(?:[-_.]?(a|b|c|rc|alpha|beta|pre|preview)[-_.]?(\d*))?"
+    r"(?:[-_.]?(?:post|rev|r)[-_.]?(\d*))?"
+    r"(?:[-_.]?dev[-_.]?(\d*))?"
+    r"(?:\+[a-z0-9.]+)?$")
+
+
+def pypi_name(name: Any) -> str:
+    """A Python distribution name as PyPI compares it (PEP 503)."""
+    return re.sub(r"[-_.]+", "-", str(name)).lower()
+
+
+def py_version_key(version: Any) -> Optional[tuple]:
+    """Sort key of a PyPI version (the common PEP 440 forms; no epoch), None
+    when it is not one: a version that cannot be compared fixes nothing."""
+    m = _PY_VERSION_RE.match(str(version).strip().lower())
+    if not m:
+        return None
+    nums = [int(n) for n in m.group(1).split(".")]
+    while len(nums) > 1 and nums[-1] == 0:
+        nums.pop()
+    tag, pre_n, post_n, dev_n = m.group(2), m.group(3), m.group(4), m.group(5)
+    if tag:
+        pre = ({"a": 0, "alpha": 0, "b": 1, "beta": 1}.get(tag, 2), int(pre_n or 0))
+    elif dev_n is not None and post_n is None:
+        pre = (-1, 0)                  # 1.0.dev1 < 1.0a1
+    else:
+        pre = (3, 0)
+    post = int(post_n or 0) if post_n is not None else -1
+    dev = int(dev_n or 0) if dev_n is not None else 1 << 62
+    return tuple(nums), pre, post, dev
+
+
+def suggested_fixes(raw: Any) -> list:
+    """The draft's suggested_fixes, checked (wrong items dropped)."""
+    out = []
+    for s in raw[:DRAFT_SUGGESTED_MAX] if isinstance(raw, list) else []:
+        if not isinstance(s, dict):
+            continue
+        fid, comp, fixed = s.get("id"), s.get("component"), s.get("fixed_version")
+        if not isinstance(fid, str) or not _FIX_ID_RE.match(fid) or not isinstance(comp, str) \
+                or not _COMPONENT_RE.match(comp) or not comp.startswith("python:") \
+                or py_version_key(fixed) is None:
+            continue
+        n = s.get("instances")
+        out.append({"id": fid, "component": comp,
+                    "severity": s.get("severity") if s.get("severity") in FIX_SEVERITIES else "unknown",
+                    "fixed_version": fixed,
+                    "instances": n if isinstance(n, int) and not isinstance(n, bool) and n >= 0 else 0})
+    return out
+
+
+def fixes_for(suggested: Any, python: Any) -> list:
+    """The index fixes [{id, component, severity}] of a release whose venv has
+    these versions ({name: version}, manifest.python): the suggested fixes
+    whose package it carries at fixed_version or newer. Most severe first."""
+    have = {}
+    for name, version in (python.items() if isinstance(python, dict) else ()):
+        key = py_version_key(version) if isinstance(version, str) else None
+        if key is not None:
+            have[pypi_name(name)] = key
+    fixes, seen = [], set()
+    for s in suggested_fixes(suggested):
+        mine = have.get(pypi_name(s["component"][len("python:"):]))
+        if mine is None or mine < py_version_key(s["fixed_version"]) or (s["id"], s["component"]) in seen:
+            continue
+        seen.add((s["id"], s["component"]))
+        fixes.append({"id": s["id"], "component": s["component"], "severity": s["severity"]})
+    fixes.sort(key=lambda f: (_SEVERITY_RANK.get(f["severity"], 4), f["component"], f["id"]))
+    return fixes[:INDEX_FIXES_MAX]
+
+
+def security_for(fixes: list) -> str:
+    """The security level the fixes call for: critical, high or none."""
+    severities = {f.get("severity") for f in fixes if isinstance(f, dict)}
+    return "critical" if "critical" in severities else "high" if "high" in severities else "none"
+
+
 # --- Automatic updates (security, end of support) ---
 #
 # An instance with a repository (managed, presence, disconnected) installs by
@@ -534,6 +629,13 @@ EOL_WARN_DAYS = 30
 EOL_GRACE_DAYS = 14
 EOL_POSTPONE_DAYS = 14
 AUTOUPDATE_REASONS = ("security", "eol")
+
+
+def is_canary(value: Any) -> bool:
+    """The manager label canary of an instance (any value but missing, empty,
+    0, false, no, off): ring 0 of the automatic updates and first in a
+    rollout."""
+    return value is not None and str(value).strip().lower() not in ("", "0", "false", "no", "off")
 
 
 def update_ring(instance_id: str, rings: int = UPDATE_RINGS_DEFAULT, canary: bool = False) -> int:
