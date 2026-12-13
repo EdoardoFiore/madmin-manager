@@ -8,6 +8,18 @@ All notable changes to MADMIN Manager. Versions follow [Semantic Versioning](htt
 
 Every block of work that is pushed bumps the version (`MANAGER_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. The manager is updated by rerunning `setup-manager.sh` from a checkout of the version (schema steps run at startup). The wire protocol has its own versioning (`docs/PROTOCOL.md`), the MADMIN instances theirs (MADMIN `CHANGELOG.md`).
 
+## [1.17.0] - 2026-12-13
+
+Signed release index. Pairs with MADMIN 2.47.0 (older instances ignore the index).
+
+### Added
+- **Release → Indice firmato**: *Esporta bozza* (`index.draft.json`: the current entries, the stored releases not listed yet with defaults, serial + 1, expiry in 120 days) to check and sign offline with MADMIN `scripts/sign-index.sh`; *Carica indice firmato* accepts it only when one of the release keys of the settings verifies it, it is not expired and its serial is higher than the current one. The manager never signs. Table `release_index`. API `GET /api/releases/index`, `GET /api/releases/index/draft`, `POST /api/releases/index`.
+- `GET /agent/index.json` and `.sig` for the instances.
+- **Release repository** `/repo/` on the agent server: the index, the releases it lists and has not withdrawn, `POST /repo/renew` for the repository certificate of an instance that left keeping the security updates (also usable by enrolled instances). Rate-limited per address (nginx zone `manager_repo`), 404 on the UI server. Downloads are logged with the instance.
+
+### Changed
+- Once an index exists, updating an instance, a rollout target or a rescue install to a release the index does not list (or has withdrawn) is refused (409, rollout targets skipped): the instance would refuse it.
+
 ## [1.16.1] - 2026-12-13
 
 ### Fixed
