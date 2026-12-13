@@ -109,6 +109,7 @@
         "licenses": "Licenses",
         "enrollment": "Enrollment",
         "releases": "Releases",
+        "updates": "Updates",
         "vulnerabilities": "Vulnerabilities",
         "rollouts": "Rollouts"
     },

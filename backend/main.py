@@ -141,6 +141,7 @@ def create_app() -> FastAPI:
     from manager.support.router import router as support_router
     from manager.releases.router import router as releases_router
     from manager.releases.repo import router as repo_router
+    from manager.releases.fleet import router as fleet_router
     from manager.keys.router import router as keys_router
     from manager.inventory.router import router as inventory_router
     from manager.osactions.router import router as osactions_router
@@ -149,7 +150,7 @@ def create_app() -> FastAPI:
     for r in (auth_router, audit_router, settings_router, instances_router, enrollment_router,
               backups_router, licenses_router, support_router, releases_router, keys_router,
               inventory_router, osactions_router, rollouts_router, apikeys_router, provisioning_router,
-              agent_router, repo_router):
+              agent_router, repo_router, fleet_router):
         app.include_router(r)
 
     from core.auth.dependencies import get_current_user
@@ -167,6 +168,7 @@ def create_app() -> FastAPI:
                 {"label": "menu.licenses", "icon": "certificate", "route": "#licenses", "permission": "scope.view"},
                 {"label": "menu.enrollment", "icon": "key", "route": "#enrollment", "permission": "manager.view"},
                 {"label": "menu.releases", "icon": "package", "route": "#releases", "permission": "manager.view"},
+                {"label": "menu.updates", "icon": "refresh", "route": "#updates", "permission": "scope.view"},
                 {"label": "menu.rollouts", "icon": "stack-push", "route": "#rollouts", "permission": "scope.manage"},
                 {"label": "menu.users", "icon": "users", "route": "#users", "permission": "users.view"},
                 {"label": "menu.logs", "icon": "file-text", "route": "#logs", "permission": "manager.view"},
