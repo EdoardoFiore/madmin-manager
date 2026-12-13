@@ -13,6 +13,14 @@ check it again with their own keys: the manager is a mirror.
 
 Once there is an index, it says the channel of a release: the upload copies
 it to Release.channel, and the channel changes only through a new index.
+
+The draft also carries the vulnerabilities of the MADMIN venv the scans
+found on the instances (protocol.DRAFT_SUGGESTED, status "Serve release
+MADMIN"): sign-release.sh --index makes those the new release fixes the
+fixes of its entry and sets its security level from them; a stored release
+not listed yet gets them here, from the python versions of its manifest.
+They stay on the manager: the scripts drop the list before signing and an
+upload that still carries it is refused.
 """
 import base64
 import json
@@ -25,7 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
 from manager.agents import protocol
-from manager.models import Release, ReleaseIndex
+from manager.models import Advisory, Finding, Instance, Release, ReleaseIndex
 from . import service
 
 # A release is supported this long after its upload unless the index says otherwise
@@ -81,6 +89,10 @@ def check_upload(raw: bytes, sig: bytes, keys_pem: str, current_serial: int) -> 
         index = protocol.parse_index(raw)
     except protocol.ReleaseIndexError as e:
         raise IndexRefused(str(e))
+    if protocol.DRAFT_SUGGESTED in json.loads(raw):
+        # The fleet's findings would reach every instance and the public repository
+        raise IndexRefused(f"l'indice contiene {protocol.DRAFT_SUGGESTED}, che resta sul manager: firmarlo con "
+                           "sign-index.sh / sign-release.sh di MADMIN 2.51.0 o successivo, che lo tolgono")
     if protocol.index_expired(index):
         raise IndexRefused(f"indice scaduto ({index['expires']})")
     if index["serial"] <= current_serial:
@@ -110,10 +122,62 @@ async def upload(session: AsyncSession, raw: bytes, sig: bytes, keys_pem: str, b
     return row
 
 
+_FIX_SEVERITY = {"negligible": "low"}
+
+
+async def suggested_fixes(session: AsyncSession) -> list:
+    """The MADMIN venv vulnerabilities of the active instances that need a
+    release (Finding status "release"), one per CVE (else advisory) and
+    package: the most severe record, the highest fixed version, how many
+    instances have it. Most severe and widest first."""
+    rows = (await session.execute(
+        select(Finding.instance_id, Finding.package, Finding.fixed_version, Finding.severity, Advisory.id,
+               Advisory.aliases_json)
+        .join(Advisory, Advisory.id == Finding.advisory_id)
+        .join(Instance, Instance.id == Finding.instance_id)
+        .where(Finding.kind == "python", Finding.status == "release", Instance.status == "active")
+    )).all()
+    rank = {s: i for i, s in enumerate(("critical", "high", "medium", "low", "unknown"))}
+    merged: dict = {}
+    for instance_id, package, fixed, severity, advisory_id, aliases_json in rows:
+        try:
+            aliases = [a for a in json.loads(aliases_json or "[]") if isinstance(a, str) and a.startswith("CVE-")]
+        except ValueError:
+            aliases = []
+        fix_id = (aliases or [advisory_id])[0]
+        component = "python:" + protocol.pypi_name(package)
+        severity = _FIX_SEVERITY.get(severity, severity)
+        severity = severity if severity in protocol.FIX_SEVERITIES else "unknown"
+        if protocol.py_version_key(fixed) is None:
+            continue
+        s = merged.setdefault((fix_id, component), {"id": fix_id, "component": component, "severity": severity,
+                                                    "fixed_version": fixed, "instances": set()})
+        if rank[severity] < rank[s["severity"]]:
+            s["severity"] = severity
+        if protocol.py_version_key(fixed) > protocol.py_version_key(s["fixed_version"]):
+            s["fixed_version"] = fixed
+        s["instances"].add(instance_id)
+    out = [{**s, "instances": len(s["instances"])} for s in merged.values()]
+    out.sort(key=lambda s: (rank[s["severity"]], -s["instances"], s["component"], s["id"]))
+    # wrong ids (not a CVE, too long) dropped by the same check the scripts apply
+    return protocol.suggested_fixes(out)
+
+
+def _manifest_python(release: Release) -> Optional[dict]:
+    try:
+        python = json.loads(release.manifest_json or "{}").get("python")
+    except (ValueError, AttributeError):
+        return None
+    return python if isinstance(python, dict) else None
+
+
 async def draft(session: AsyncSession, promote: Optional[str] = None, withdraw: Optional[str] = None) -> dict:
     """The next index to sign: the current entries, then the stored releases
-    not listed yet (candidate); `promote` made stable, `withdraw` withdrawn."""
+    not listed yet (candidate, with the suggested fixes their venv carries and
+    the security level they call for); `promote` made stable, `withdraw`
+    withdrawn; the suggested fixes, for sign-release.sh --index."""
     cur = await current(session)
+    suggested = await suggested_fixes(session)
     previous = parsed(cur)["releases"] if cur else []
     rows = {r.id: r for r in (await session.execute(select(Release))).scalars().all()}
     entries = []
@@ -123,10 +187,12 @@ async def draft(session: AsyncSession, promote: Optional[str] = None, withdraw: 
     for r in sorted(rows.values(), key=lambda r: r.uploaded_at):
         if not service.stored(r.id) or not r.id.startswith(r.version):
             continue
+        fixes = protocol.fixes_for(suggested, _manifest_python(r))
         entries.append({
             "release_id": r.id, "version": r.version, "file_sha256": r.sha256, "file_size": r.size,
             # as set here before the first index; candidate for an upload since
-            "channel": r.channel, "security": "none", "fixes": [], "published_at": _utc_iso(r.uploaded_at),
+            "channel": r.channel, "security": protocol.security_for(fixes), "fixes": fixes,
+            "published_at": _utc_iso(r.uploaded_at),
             "supported_until": (r.uploaded_at + DEFAULT_SUPPORT).date().isoformat(), "withdrawn": False,
         })
     for wanted, change in ((promote, {"channel": "stable"}), (withdraw, {"withdrawn": True})):
@@ -137,9 +203,12 @@ async def draft(session: AsyncSession, promote: Optional[str] = None, withdraw: 
             raise IndexRefused(f"release {wanted} non presente: caricarla prima")
         entries[found[0]] = {**entries[found[0]], **change}
     now = datetime.now(timezone.utc)
-    return {"format": protocol.INDEX_FORMAT, "serial": (cur.serial if cur else 0) + 1,
-            "issued_at": _utc_iso(now), "expires": _utc_iso(now + timedelta(days=protocol.INDEX_VALIDITY_DAYS)),
-            "releases": entries[-protocol.INDEX_RELEASES_MAX:]}
+    out = {"format": protocol.INDEX_FORMAT, "serial": (cur.serial if cur else 0) + 1,
+           "issued_at": _utc_iso(now), "expires": _utc_iso(now + timedelta(days=protocol.INDEX_VALIDITY_DAYS)),
+           "releases": entries[-protocol.INDEX_RELEASES_MAX:]}
+    if suggested:
+        out[protocol.DRAFT_SUGGESTED] = suggested
+    return out
 
 
 # Days left at which an e-mail reminds to sign a new index (the check is daily)

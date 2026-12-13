@@ -215,3 +215,46 @@ async def test_public_repository(client, session):
         settings.repo_access = "registered"
         session.add(settings)
         await session.commit()
+
+
+async def test_draft_suggests_the_venv_fixes_and_upload_refuses_them(session):
+    from manager.models import Advisory, Finding
+    from dbhelpers import make_instance
+    a, b = await make_instance(session), await make_instance(session)
+    tag = uuid.uuid4().hex[:8].upper()
+    cve_high, ghsa = f"CVE-2026-{tag}", f"GHSA-{tag.lower()}-aaaa-bbbb"
+    session.add(Advisory(id=f"PYSEC-{tag}", aliases_json=json.dumps([cve_high]), severity="high"))
+    session.add(Advisory(id=ghsa, aliases_json="[]", severity="critical"))
+    session.add(Advisory(id=f"UBUNTU-{tag}", aliases_json="[]", severity="critical"))
+    for inst, fixed in ((a, "44.0.1"), (b, "44.0.2")):
+        session.add(Finding(instance_id=inst.id, advisory_id=f"PYSEC-{tag}", kind="python", package="Cryptography",
+                            installed_version="43.0.0", fixed_version=fixed, severity="high", status="release"))
+    session.add(Finding(instance_id=a.id, advisory_id=ghsa, kind="python", package="jinja2",
+                        installed_version="3.1.0", fixed_version="3.2", severity="critical", status="release"))
+    # an OS finding is fixed by Ubuntu, not by a release
+    session.add(Finding(instance_id=a.id, advisory_id=f"UBUNTU-{tag}", kind="os", package="openssl",
+                        installed_version="3.0", fixed_version="3.1", severity="critical", status="fixed"))
+    await session.commit()
+
+    mine = {s["id"]: s for s in await release_index.suggested_fixes(session) if tag.lower() in s["id"].lower()}
+    assert mine == {
+        cve_high: {"id": cve_high, "component": "python:cryptography", "severity": "high", "fixed_version": "44.0.2",
+                   "instances": 2},
+        ghsa: {"id": ghsa, "component": "python:jinja2", "severity": "critical", "fixed_version": "3.2",
+               "instances": 1}}
+
+    # a stored release not listed yet gets the fixes its venv carries
+    rel = await store_release(session, b"fixed venv")
+    rel.manifest_json = json.dumps({"python": {"cryptography": "44.0.2", "jinja2": "3.1.6"}})
+    session.add(rel)
+    await session.commit()
+    draft = await release_index.draft(session)
+    assert cve_high in {s["id"] for s in draft[protocol.DRAFT_SUGGESTED]}
+    e = next(e for e in draft["releases"] if e["release_id"] == rel.id)
+    assert e["security"] == "high" and [f["id"] for f in e["fixes"]] == [cve_high]
+    protocol.parse_index(json.dumps(draft).encode())
+
+    # signed with the list still in it: refused, the fleet's findings stay here
+    raw = json.dumps({**draft, "issued_at": iso(-0.01)}).encode()
+    with pytest.raises(release_index.IndexRefused, match=protocol.DRAFT_SUGGESTED):
+        release_index.check_upload(raw, KEY.sign(raw), KEYS, 0)

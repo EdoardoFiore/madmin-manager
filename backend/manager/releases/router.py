@@ -99,6 +99,14 @@ async def get_index(session: AsyncSession = Depends(get_session),
     return release_index.summary(await release_index.current(session))
 
 
+@router.get("/releases/pending-fixes")
+async def get_pending_fixes(session: AsyncSession = Depends(get_session),
+                            user: User = Depends(require_permission("manager.view"))):
+    """The MADMIN venv vulnerabilities waiting for a release: the
+    suggested_fixes of the next index draft."""
+    return await release_index.suggested_fixes(session)
+
+
 @router.get("/releases/index/draft")
 async def get_index_draft(promote: Optional[str] = None, withdraw: Optional[str] = None,
                           session: AsyncSession = Depends(get_session),

@@ -66,6 +66,23 @@ function indexCard(idx, manage) {
     </div>`;
 }
 
+// MADMIN venv vulnerabilities found on the instances: the next draft carries them
+function pendingFixes(list) {
+    if (!list.length) return '';
+    const worst = list.some(f => f.severity === 'critical') ? 'red' : list.some(f => f.severity === 'high') ? 'orange' : 'secondary';
+    const rows = list.map(f => `<tr><td class="font-monospace">${escapeHtml(f.id)}</td><td>${escapeHtml(f.component.slice(7))}</td>
+        <td>${escapeHtml(f.severity)}</td><td class="font-monospace">${escapeHtml(f.fixed_version)}</td><td>${f.instances}</td></tr>`).join('');
+    return `<div class="card mb-3 border-${worst}">
+        <div class="card-body py-2 small">
+            <details><summary class="cursor-pointer"><b>${list.length} vulnerabilità dei pacchetti Python di MADMIN</b> aspettano una release
+                (stato <i>Serve release MADMIN</i>). La bozza dell'indice le porta: <code>sign-release.sh --index</code> assegna alla
+                nuova release quelle che corregge e ne ricava il livello di sicurezza. Restano sul manager: non vengono firmate.</summary>
+                <div class="table-responsive mt-2"><table class="table table-sm card-table">
+                    <thead><tr><th>Vulnerabilità</th><th>Pacchetto</th><th>Gravità</th><th>Corretta in</th><th>Istanze</th></tr></thead>
+                    <tbody>${rows}</tbody></table></div></details>
+        </div></div>`;
+}
+
 async function fileB64(file) {
     const bytes = new Uint8Array(await file.arrayBuffer());
     let bin = '';
@@ -80,10 +97,12 @@ export async function render(container) {
         setPageActions(`<button class="btn btn-primary" ${actionAttrs('releaseUpload')}>
             <i class="ti ti-upload me-1"></i>Carica release</button>`);
     }
-    const [rows, idx] = await Promise.all([apiGet('/releases'), apiGet('/releases/index')]);
+    const [rows, idx, pending] = await Promise.all([apiGet('/releases'), apiGet('/releases/index'),
+        apiGet('/releases/pending-fixes').catch(() => [])]);
     currentIndex = idx;
     const entry = (id) => idx?.releases.find(e => e.release_id === id);
     container.innerHTML = `
+        ${pendingFixes(pending || [])}
         ${indexCard(idx, manage)}
         <div class="card">
             <div class="card-header"><h3 class="card-title">Release</h3>
