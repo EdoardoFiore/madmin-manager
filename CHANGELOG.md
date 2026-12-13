@@ -8,6 +8,23 @@ All notable changes to MADMIN Manager. Versions follow [Semantic Versioning](htt
 
 Every block of work that is pushed bumps the version (`MANAGER_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. The manager is updated by rerunning `setup-manager.sh` from a checkout of the version (schema steps run at startup). The wire protocol has its own versioning (`docs/PROTOCOL.md`), the MADMIN instances theirs (MADMIN `CHANGELOG.md`).
 
+## [1.21.0] - 2026-12-13
+
+Fixes of a release from the vulnerability scans; one reading of the `canary` label. Pairs with MADMIN 2.51.0 (`build-release.sh`, `sign-release.sh`, `sign-index.sh`).
+
+### Added
+- The index draft (`GET /api/releases/index/draft`) carries the MADMIN venv vulnerabilities of the active instances that need a release (`suggested_fixes`: one per CVE, else advisory, and package; the most severe record, the highest fixed version, how many instances). MADMIN `sign-release.sh --index` gives the new release the ones it fixes (the python versions of its manifest) and the security level they call for, so a release fixing a critical or high vulnerability is installed automatically. A stored release not listed yet gets them in the draft itself.
+- Release page: the vulnerabilities waiting for a release, as the draft will carry them (`GET /api/releases/pending-fixes`).
+
+### Fixed
+- The `canary` label was read two ways: the rollouts took only `true`/`1`/`yes`/`si`, the rings of the automatic updates any value but empty/`0`/`false`/`no`. `canary=on` put an instance in ring 0 but not first in a rollout. Both use `protocol.is_canary` now (`off` is not a canary either).
+
+### Security
+- An index upload that still carries `suggested_fixes` is refused: the fleet's findings stay on the manager, never in what the instances or a public repository get.
+
+### Changed
+- Docs: PROTOCOL (draft `suggested_fixes`, `is_canary`), OPERATIONS (release steps with the index, build on Ubuntu 26.04, canary), README.
+
 ## [1.20.0] - 2026-12-13
 
 Release repository access, automatic suspension, fleet view of the updates. Schema step 0015. Rerun `setup-manager.sh` (nginx `/repo/`).
