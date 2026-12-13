@@ -1,0 +1,137 @@
+"""The signed release index with rows behind it: upload (highest serial
+served), the draft, the refusal of releases it does not list, and the two
+places it is served: /agent/index.json (full certificate) and the /repo/
+repository (full or repo certificate; releases only when listed)."""
+import base64
+import hashlib
+import json
+import os
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import httpx
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ed25519
+
+from manager.agents import protocol
+from manager.models import AgentCertificate, Release
+from manager.releases import index as release_index, service as releases
+from sqlmodel import select
+
+from dbhelpers import cert_headers, enrolled, new_csr
+
+KEY = ed25519.Ed25519PrivateKey.generate()
+KEYS = KEY.public_key().public_bytes(serialization.Encoding.PEM,
+                                     serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+
+
+def iso(days: float) -> str:
+    return (datetime.now(timezone.utc) + timedelta(days=days)).isoformat(timespec="seconds")
+
+
+def entry(release_id: str, data: bytes, **over) -> dict:
+    e = {"release_id": release_id, "version": release_id.split("+")[0],
+         "file_sha256": hashlib.sha256(data).hexdigest(), "file_size": len(data), "channel": "stable",
+         "security": "none", "fixes": [], "published_at": iso(-1), "supported_until": iso(180)[:10],
+         "withdrawn": False}
+    e.update(over)
+    return e
+
+
+async def store_release(session, data: bytes) -> Release:
+    rid = f"2.{uuid.uuid4().int % 900 + 100}.0+{uuid.uuid4().hex[:7]}"
+    with open(releases.release_path(rid), "wb") as f:
+        f.write(data)
+    row = Release(id=rid, version=rid.split("+")[0], build=rid.split("+")[1], size=len(data),
+                  sha256=hashlib.sha256(data).hexdigest(), channel="candidate")
+    session.add(row)
+    await session.commit()
+    return row
+
+
+async def upload(session, *entries, serial=None):
+    cur = await release_index.current(session)
+    serial = serial or (cur.serial if cur else 0) + 1
+    raw = json.dumps({"format": 1, "serial": serial, "issued_at": iso(-0.01), "expires": iso(120),
+                      "releases": list(entries)}).encode()
+    return await release_index.upload(session, raw, KEY.sign(raw), KEYS, "tester"), raw
+
+
+@pytest.fixture
+async def client(db):
+    from main import app
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://manager") as c:
+        yield c
+
+
+async def test_upload_serial_and_draft(session):
+    rel = await store_release(session, b"release one")
+    row, raw = await upload(session, entry(rel.id, b"release one", security="high"))
+    assert (await release_index.current(session)).serial == row.serial
+    assert row.data.encode() == raw and base64.b64decode(row.sig_b64) == KEY.sign(raw)
+    with pytest.raises(release_index.IndexRefused, match="non superiore"):
+        await upload(session, entry(rel.id, b"release one"), serial=row.serial)
+
+    rel2 = await store_release(session, b"release two")
+    draft = await release_index.draft(session)
+    assert draft["serial"] == row.serial + 1
+    by_id = {e["release_id"]: e for e in draft["releases"]}
+    # kept as signed (security), channel from the release here; the new one with defaults
+    assert by_id[rel.id]["security"] == "high" and by_id[rel.id]["channel"] == "candidate"
+    assert by_id[rel2.id]["file_size"] == len(b"release two") and by_id[rel2.id]["security"] == "none"
+    protocol.parse_index(json.dumps(draft).encode())
+
+
+async def test_releases_outside_the_index_are_refused(session):
+    rel = await store_release(session, b"listed")
+    gone = await store_release(session, b"withdrawn")
+    other = await store_release(session, b"not listed")
+    await upload(session, entry(rel.id, b"listed"), entry(gone.id, b"withdrawn", withdrawn=True))
+    assert await release_index.refusal(session, rel.id) == ""
+    assert "ritirata" in await release_index.refusal(session, gone.id)
+    assert "non presente" in await release_index.refusal(session, other.id)
+
+
+async def test_served_to_agents_and_repository(client, session):
+    rel = await store_release(session, b"served")
+    unlisted = await store_release(session, b"unlisted")
+    _, raw = await upload(session, entry(rel.id, b"served"))
+    inst, pem, row = await enrolled(session)
+    full = cert_headers(pem)
+
+    r = await client.get("/agent/index.json", headers=full)
+    assert r.status_code == 200 and r.content == raw
+    r = await client.get("/agent/index.json.sig", headers=full)
+    assert r.content == KEY.sign(raw)
+    assert (await client.get("/agent/index.json", headers=cert_headers(pem, "NONE"))).status_code == 403
+
+    # an enrolled instance may use the repository too, a listed release only
+    assert (await client.get("/repo/index.json", headers=full)).content == raw
+    r = await client.get(f"/repo/releases/{rel.id}.release", headers=full)
+    assert r.status_code == 200 and r.content == b"served"
+    assert (await client.get(f"/repo/releases/{unlisted.id}.release", headers=full)).status_code == 404
+    assert (await client.get(f"/repo/releases/{rel.id}", headers=full)).status_code == 404
+    assert (await client.post("/repo/renew", json={"csr": new_csr()}, headers=full)).status_code == 403
+
+    # left keeping the repository: repo certificate, /repo/ only
+    row.scope = protocol.CERT_SCOPE_REPO
+    inst.status = "disconnected"
+    session.add_all([row, inst])
+    await session.commit()
+    assert (await client.get("/agent/index.json", headers=full)).status_code == 403
+    assert (await client.get("/repo/index.json.sig", headers=full)).content == KEY.sign(raw)
+    r = await client.post("/repo/renew", json={"csr": new_csr()}, headers=full)
+    assert r.status_code == 200 and "BEGIN CERTIFICATE" in r.json()["cert_pem"]
+    scopes = (await session.execute(select(AgentCertificate.scope)
+                                    .where(AgentCertificate.instance_id == inst.id))).scalars().all()
+    assert sorted(scopes) == ["repo", "repo"]
+
+
+async def test_no_index_yet_is_404(client, session, monkeypatch):
+    async def none(_session):
+        return None
+    monkeypatch.setattr(release_index, "current", none)
+    _, pem, _ = await enrolled(session)
+    assert (await client.get("/agent/index.json", headers=cert_headers(pem))).status_code == 404
+    assert os.path.isdir(releases.releases_dir())

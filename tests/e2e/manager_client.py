@@ -232,11 +232,11 @@ class FakeAgent:
             ctx.load_cert_chain(str(self.dir / "cert.pem"), str(self.dir / "key.pem"))
         return ctx
 
-    def post(self, path, body, client_cert=True, headers=None, raw_body=None):
+    def post(self, path, body, client_cert=True, headers=None, raw_body=None, method="POST"):
         u = urllib.parse.urlparse(self.url)
         conn = http.client.HTTPSConnection(u.hostname, u.port, context=self._ctx(client_cert), timeout=60)
-        data = raw_body if raw_body is not None else json.dumps(body).encode()
-        conn.request("POST", path, body=data, headers={"Content-Type": "application/json", **(headers or {})})
+        data = raw_body if raw_body is not None else None if body is None else json.dumps(body).encode()
+        conn.request(method, path, body=data, headers={"Content-Type": "application/json", **(headers or {})})
         resp = conn.getresponse()
         content = resp.read()
         conn.close()
@@ -245,6 +245,9 @@ class FakeAgent:
         except ValueError:
             payload = content.decode(errors="replace")
         return resp.status, payload, dict(resp.getheaders())
+
+    def get(self, path, client_cert=True):
+        return self.post(path, None, client_cert=client_cert, method="GET")
 
     def csr(self) -> str:
         from cryptography import x509

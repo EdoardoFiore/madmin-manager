@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from manager_client import FACTS, FakeAgent, api, enroll_agent, wait_for
+from manager_client import FACTS, FakeAgent, api, enroll_agent, request, wait_for
 
 
 def _instance(admin, agent):
@@ -368,3 +368,11 @@ def test_disconnect_keeping_the_repository(admin, presence):
     assert status == 403 and out["code"] == "revoked"
     status, _, _ = presence.post("/agent/renew", {"csr": presence.csr()})
     assert status == 403
+    # The release repository is open to it (no index uploaded here: 404, not 403)
+    status, _, _ = presence.get("/repo/index.json")
+    assert status == 404
+    status, out, _ = presence.post("/repo/renew", {"csr": presence.csr()})
+    assert status == 200 and "BEGIN CERTIFICATE" in out["cert_pem"], out
+    # never through the UI server
+    status, _, _ = request("GET", "/repo/index.json", raw=True)
+    assert status == 404
