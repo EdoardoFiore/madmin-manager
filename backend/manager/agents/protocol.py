@@ -32,6 +32,8 @@ Compatibility rules (normative, see docs/PROTOCOL.md):
 - What is not a command is announced as a feature (report.features, the
   answer's features): a side uses a feature only if the other announced it.
 """
+import base64
+import binascii
 import hashlib
 import json
 import re
@@ -599,6 +601,140 @@ def security_for(fixes: list) -> str:
     """The security level the fixes call for: critical, high or none."""
     severities = {f.get("severity") for f in fixes if isinstance(f, dict)}
     return "critical" if "critical" in severities else "high" if "high" in severities else "none"
+
+
+# --- Release signatures (manifest.json.sig, index.json.sig) ---
+#
+# A signature file is either the raw signature of one Ed25519 key (64 bytes:
+# the only form updaters before MADMIN 2.52.0 read) or a container of
+# several signatures, one per line after the first:
+#   MADMIN-SIG 1
+#   <alg> <key id> <base64 signature>
+# alg: SIG_ALGS (ML-DSA pure, empty context), always over the exact bytes of
+# the file; key id = first 16 hex of the sha256 of the DER public key
+# (release-key.sh prints it). The signing scripts write the raw form when
+# there is a single Ed25519 key, the container otherwise.
+#
+# A file is accepted when, for every algorithm the verifier has trusted keys
+# of, a signature of that algorithm verifies with one of them
+# (check_signatures). Trusting Ed25519 and ML-DSA keys therefore needs both
+# signatures (hybrid: both algorithms must be broken to forge one), and the
+# way from one to the other is a release signed by both that brings the new
+# keys (scripts/release-keys/). Every verifier applies this rule: the
+# updater (scripts/madmin-update, its own copy, standard library and
+# openssl), the backend for the index, the manager for its uploads.
+
+SIG_MAGIC = b"MADMIN-SIG 1\n"
+SIG_MAX = 16384
+SIG_ALGS = {"ed25519": 64, "ml-dsa-44": 2420, "ml-dsa-65": 3309, "ml-dsa-87": 4627}
+# The OID of the AlgorithmIdentifier of a SubjectPublicKeyInfo, DER-encoded
+_KEY_OIDS = {
+    bytes.fromhex("06032b6570"): "ed25519",
+    bytes.fromhex("0609608648016503040311"): "ml-dsa-44",
+    bytes.fromhex("0609608648016503040312"): "ml-dsa-65",
+    bytes.fromhex("0609608648016503040313"): "ml-dsa-87",
+}
+_KEY_ID_RE = re.compile(r"^[0-9a-f]{16}$")
+
+
+class SignatureError(ValueError):
+    """A signature file that is not one, or not signed as the rule asks."""
+
+
+def _der_len(der: bytes, i: int) -> Tuple[int, int]:
+    """(length, index of the content) of the DER element whose length byte is at i."""
+    first = der[i]
+    if first < 0x80:
+        return first, i + 1
+    n = first & 0x7F
+    if not 1 <= n <= 3 or i + 1 + n > len(der):
+        raise SignatureError("DER non valido")
+    return int.from_bytes(der[i + 1:i + 1 + n], "big"), i + 1 + n
+
+
+def key_algorithm(der: bytes) -> Optional[str]:
+    """SIG_ALGS name of a DER SubjectPublicKeyInfo, None when it is not a
+    key of one of them."""
+    try:
+        if der[0] != 0x30:
+            return None
+        _, i = _der_len(der, 1)            # SubjectPublicKeyInfo
+        if der[i] != 0x30:
+            return None
+        _, j = _der_len(der, i + 1)        # AlgorithmIdentifier
+        if der[j] != 0x06:
+            return None
+        oid_len, k = _der_len(der, j + 1)
+        return _KEY_OIDS.get(bytes(der[j:k + oid_len]))
+    except (IndexError, SignatureError):
+        return None
+
+
+def key_id(der: bytes) -> str:
+    return hashlib.sha256(der).hexdigest()[:16]
+
+
+def parse_signatures(raw: bytes) -> list:
+    """[(alg, key id or "", signature)] of a signature file. Raises SignatureError."""
+    if not isinstance(raw, (bytes, bytearray)) or len(raw) > SIG_MAX:
+        raise SignatureError("firma troppo grande")
+    if not raw.startswith(SIG_MAGIC):
+        if len(raw) != SIG_ALGS["ed25519"]:
+            raise SignatureError("firma non riconosciuta")
+        return [("ed25519", "", bytes(raw))]
+    out = []
+    for line in raw[len(SIG_MAGIC):].decode("ascii", "replace").splitlines():
+        if not line.strip():
+            continue
+        parts = line.split()
+        if len(parts) != 3 or parts[0] not in SIG_ALGS or not _KEY_ID_RE.match(parts[1]):
+            raise SignatureError("riga di firma non valida")
+        try:
+            sig = base64.b64decode(parts[2], validate=True)
+        except (ValueError, binascii.Error):
+            raise SignatureError("firma non in base64")
+        if len(sig) != SIG_ALGS[parts[0]]:
+            raise SignatureError(f"firma {parts[0]} di lunghezza errata")
+        out.append((parts[0], parts[1], sig))
+    if not out:
+        raise SignatureError("nessuna firma")
+    return out
+
+
+def build_signatures(items: list) -> bytes:
+    """The signature file of [(alg, key id, signature)]: raw for a single
+    Ed25519 signature, the container otherwise."""
+    if len(items) == 1 and items[0][0] == "ed25519":
+        return bytes(items[0][2])
+    lines = [f"{alg} {kid} {base64.b64encode(sig).decode()}" for alg, kid, sig in items]
+    return SIG_MAGIC + ("\n".join(lines) + "\n").encode()
+
+
+def check_signatures(raw: bytes, keys: list, verify) -> list:
+    """The names of the trusted keys that signed (one per algorithm), when
+    the file is signed as the rule asks. keys: [(name, alg, key id, key)];
+    verify(key, alg, signature) -> bool over the signed data. Raises
+    SignatureError."""
+    sigs = parse_signatures(raw)
+    families = sorted({k[1] for k in keys if k[1] in SIG_ALGS})
+    if not families:
+        raise SignatureError("nessuna chiave di release fidata")
+    signers = []
+    for alg in families:
+        found = None
+        for s_alg, s_kid, sig in sigs:
+            if s_alg != alg:
+                continue
+            for name, k_alg, k_id, key in keys:
+                if k_alg == alg and (not s_kid or s_kid == k_id) and verify(key, alg, sig):
+                    found = name
+                    break
+            if found:
+                break
+        if found is None:
+            raise SignatureError(f"manca una firma {alg} valida di una chiave fidata")
+        signers.append(found)
+    return signers
 
 
 # --- Automatic updates (security, end of support) ---
