@@ -44,7 +44,7 @@ class SystemSettings(SQLModel, table=True):
 
     # Release signing public keys (PEM, one or more): an uploaded release must
     # be signed by one of them. Empty = not checked here (the instances always check)
-    release_keys: str = Field(default="", max_length=10000)
+    release_keys: str = Field(default="", max_length=20000)   # Ed25519 and ML-DSA public keys (PEM)
 
     # E-mail notifications (ROADMAP 10.2): new registration request, SSH key to
     # approve, rollout halted, failed update or kernel trial, instance in
@@ -332,7 +332,7 @@ class SystemSettingsUpdate(SQLModel):
     def _release_keys(cls, v):
         if v:
             from manager.releases.service import load_keys
-            load_keys(v)   # ValueError when a key is not an Ed25519 public key
+            load_keys(v)   # ValueError when a key is not an Ed25519 or ML-DSA public key
             v = v.strip() + "\n"
         return v
 

@@ -141,3 +141,25 @@ def test_load_keys():
         releases.load_keys("not a key")
     with pytest.raises(ValueError):
         releases.load_keys(_pub_pem(ec.generate_private_key(ec.SECP256R1())))
+
+
+def test_hybrid_signature_needs_both_algorithms(tmp_path, key):
+    """Ed25519 + ML-DSA keys configured: the MADMIN-SIG container with both
+    signatures passes, a single Ed25519 signature does not."""
+    from cryptography.hazmat.primitives.asymmetric import mldsa
+    from manager.agents import protocol
+    pq = mldsa.MLDSA65PrivateKey.generate()
+    raw = json.dumps(_manifest(b"payload bytes")).encode()
+    der = lambda k: k.public_key().public_bytes(serialization.Encoding.DER,  # noqa: E731
+                                                serialization.PublicFormat.SubjectPublicKeyInfo)
+    both = protocol.build_signatures([("ed25519", protocol.key_id(der(key)), key.sign(raw)),
+                                      ("ml-dsa-65", protocol.key_id(der(pq)), pq.sign(raw))])
+    keys = _pub_pem(key) + _pub_pem(pq)
+    _, signed_by = releases.inspect(_release(tmp_path, key, sig=both), keys)
+    assert signed_by == f"{protocol.key_id(der(key))}+{protocol.key_id(der(pq))}"
+    with pytest.raises(releases.ReleaseError, match="ml-dsa-65"):
+        releases.inspect(_release(tmp_path, key, name="ed.release"), keys)
+    # an instance-style Ed25519-only configuration takes the container by its Ed25519 line
+    _, signed_by = releases.inspect(_release(tmp_path, key, sig=both, name="c.release"), _pub_pem(key))
+    assert signed_by == protocol.key_id(der(key))
+    assert len(releases.load_keys(keys)) == 2

@@ -347,7 +347,7 @@ class ReleaseIndex(SQLModel, table=True):
 
     serial: int = Field(primary_key=True)
     data: str                                   # index.json
-    sig_b64: str = Field(max_length=200)        # index.json.sig, base64
+    sig_b64: str = Field(max_length=22000)      # index.json.sig, base64 (up to protocol.SIG_MAX bytes)
     signed_by: str = Field(max_length=100)      # key id (releases.service.load_keys)
     expires: datetime
     uploaded_by: str = Field(default="", max_length=100)

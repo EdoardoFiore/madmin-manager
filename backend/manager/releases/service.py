@@ -18,9 +18,10 @@ from typing import List, Optional, Tuple
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from config import get_settings
+
+from manager.agents import protocol
 
 MEMBERS = {"manifest.json", "manifest.json.sig", "payload.tar.gz"}
 MAX_SIZE = 1024 ** 3
@@ -43,19 +44,40 @@ def release_path(release_id: str) -> str:
     return os.path.join(releases_dir(), f"{release_id}.release")
 
 
-def load_keys(pem_text: str) -> List[Tuple[str, Ed25519PublicKey]]:
-    """(key id, key) for every PEM block; key id = first 16 hex of the
-    sha256 of the DER key, as printed by release-key.sh and sign-release.sh."""
+def load_keys(pem_text: str) -> List[Tuple[str, object]]:
+    """(key id, key) for every PEM block (Ed25519 or ML-DSA); key id = first
+    16 hex of the sha256 of the DER key, as printed by release-key.sh and the
+    signing scripts."""
     keys = []
     for block in re.findall(r"-----BEGIN PUBLIC KEY-----.+?-----END PUBLIC KEY-----", pem_text or "", re.S):
-        key = serialization.load_pem_public_key(block.encode())
-        if not isinstance(key, Ed25519PublicKey):
-            raise ValueError("Chiave di firma non Ed25519")
+        try:
+            key = serialization.load_pem_public_key(block.encode())
+        except (ValueError, TypeError):
+            raise ValueError("Chiave di firma non leggibile")
         der = key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
-        keys.append((hashlib.sha256(der).hexdigest()[:16], key))
+        if protocol.key_algorithm(der) is None:
+            raise ValueError("Chiave di firma non Ed25519 né ML-DSA")
+        keys.append((protocol.key_id(der), key))
     if pem_text and pem_text.strip() and not keys:
         raise ValueError("Nessuna chiave PEM valida")
     return keys
+
+
+def check_signature(data: bytes, sig: bytes, keys: List[Tuple[str, object]]) -> str:
+    """The key ids that signed `data` ("+"-joined, one per algorithm of the
+    keys: protocol.check_signatures). Raises protocol.SignatureError."""
+    trusted = []
+    for kid, key in keys:
+        der = key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+        trusted.append((kid, protocol.key_algorithm(der), kid, key))
+
+    def verify(key, alg: str, signature: bytes) -> bool:
+        try:
+            key.verify(signature, data)
+            return True
+        except (InvalidSignature, ValueError, TypeError):
+            return False
+    return "+".join(protocol.check_signatures(sig, trusted, verify))
 
 
 def inspect(path: str, keys_pem: str) -> Tuple[dict, str]:
@@ -74,7 +96,7 @@ def inspect(path: str, keys_pem: str) -> Tuple[dict, str]:
         if set(members) != MEMBERS:
             raise ReleaseError("file incompleto: servono manifest.json, manifest.json.sig e payload.tar.gz "
                                "(una release non firmata non si carica)")
-        if members["manifest.json"].size > 1 << 20 or members["manifest.json.sig"].size > 1024:
+        if members["manifest.json"].size > 1 << 20 or members["manifest.json.sig"].size > protocol.SIG_MAX:
             raise ReleaseError("manifest o firma troppo grandi")
         raw = tar.extractfile(members["manifest.json"]).read()
         sig = tar.extractfile(members["manifest.json.sig"]).read()
@@ -98,15 +120,10 @@ def inspect(path: str, keys_pem: str) -> Tuple[dict, str]:
     signed_by = ""
     keys = load_keys(keys_pem)
     if keys:
-        for key_id, key in keys:
-            try:
-                key.verify(sig, raw)
-                signed_by = key_id
-                break
-            except InvalidSignature:
-                continue
-        else:
-            raise ReleaseError("firma non valida per nessuna delle chiavi configurate")
+        try:
+            signed_by = check_signature(raw, sig, keys)
+        except protocol.SignatureError as e:
+            raise ReleaseError(f"firma non valida per le chiavi configurate: {e}")
     return manifest, signed_by
 
 

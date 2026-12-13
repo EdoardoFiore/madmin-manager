@@ -102,7 +102,7 @@ const SECTIONS = [
             { k: 'repo_access', label: 'Accesso', type: 'select', col: 'col-md-6', options: [['registered', 'Solo istanze registrate'], ['public', 'Pubblico']], hint: 'Pubblico: chiunque raggiunga la porta delle istanze scarica indice e release senza certificato, anche un MADMIN indipendente che lo sceglie come repository. Le release restano firmate; i download anonimi sono registrati con l\'indirizzo.' },
         ] },
         { title: 'Firma delle release', fields: [
-            { k: 'release_keys', label: 'Chiavi pubbliche di firma', type: 'textarea', rows: 6, col: 'col-12', placeholder: '-----BEGIN PUBLIC KEY-----', hint: 'PEM, una o più. Una release caricata deve essere firmata da una di queste (vuoto = non verificata dal manager; le istanze la verificano sempre). L\'indice firmato delle release le richiede.' },
+            { k: 'release_keys', label: 'Chiavi pubbliche di firma', type: 'textarea', rows: 6, col: 'col-12', placeholder: '-----BEGIN PUBLIC KEY-----', hint: 'PEM, una o più, Ed25519 e/o ML-DSA (post-quantum). Una release caricata deve portare una firma valida per ogni algoritmo delle chiavi inserite: con chiavi Ed25519 e ML-DSA servono entrambe (vuoto = non verificata dal manager; le istanze la verificano sempre). L\'indice firmato delle release le richiede.' },
         ] },
     ] },
     { group: 'Istanze', id: 'backups', icon: 'ti-database', title: 'Backup e licenze',

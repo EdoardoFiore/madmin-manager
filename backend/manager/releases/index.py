@@ -27,7 +27,6 @@ import json
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from cryptography.exceptions import InvalidSignature
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
@@ -38,7 +37,7 @@ from . import service
 
 # A release is supported this long after its upload unless the index says otherwise
 DEFAULT_SUPPORT = timedelta(days=182)
-SIG_MAX = 1024
+SIG_MAX = protocol.SIG_MAX
 
 
 class IndexRefused(ValueError):
@@ -75,16 +74,10 @@ def check_upload(raw: bytes, sig: bytes, keys_pem: str, current_serial: int) -> 
     if not keys:
         raise IndexRefused("nessuna chiave di release configurata (Impostazioni > Release): "
                           "senza, l'indice non si può verificare")
-    signer = ""
-    for key_id, key in keys:
-        try:
-            key.verify(sig, raw)
-        except InvalidSignature:
-            continue
-        signer = key_id
-        break
-    if not signer:
-        raise IndexRefused("firma non valida per nessuna delle chiavi configurate")
+    try:
+        signer = service.check_signature(raw, sig, keys)
+    except protocol.SignatureError as e:
+        raise IndexRefused(f"firma non valida per le chiavi configurate: {e}")
     try:
         index = protocol.parse_index(raw)
     except protocol.ReleaseIndexError as e:
