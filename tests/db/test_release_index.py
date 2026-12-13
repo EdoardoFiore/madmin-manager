@@ -182,3 +182,36 @@ async def test_delete_keeps_the_entry_but_not_the_newest_stable(session):
     listed = {e["release_id"]: e for e in release_index.summary(row)["releases"]}
     assert listed[old.id]["stored"] is False and listed[new.id]["stored"] is True
     assert await release_index.refusal(session, old.id) == ""      # listed: the 404 comes from the missing file
+
+
+async def test_public_repository(client, session):
+    """repo_access = public: index and listed releases without a certificate;
+    registered (default): 403. Renewal always needs the repo certificate."""
+    from core.settings.router import get_system_settings
+    rel = await store_release(session, b"public release")
+    _, raw = await upload(session, entry(rel.id, b"public release"))
+    anonymous = {"x-ssl-client-verify": "NONE"}
+    settings = await get_system_settings(session)
+    assert settings.repo_access == "registered"
+    assert (await client.get("/repo/index.json", headers=anonymous)).status_code == 403
+    assert (await client.get(f"/repo/releases/{rel.id}.release")).status_code == 403
+
+    settings.repo_access = "public"
+    session.add(settings)
+    await session.commit()
+    try:
+        assert (await client.get("/repo/index.json", headers=anonymous)).content == raw
+        assert (await client.get("/repo/index.json.sig")).content == KEY.sign(raw)
+        r = await client.get(f"/repo/releases/{rel.id}.release", headers=anonymous)
+        assert r.status_code == 200 and r.content == b"public release"
+        assert (await client.post("/repo/renew", json={"csr": new_csr()}, headers=anonymous)).status_code == 403
+        # a certificate that is not valid here is not taken as anonymous
+        inst, pem, row = await enrolled(session)
+        row.revoked = True
+        session.add(row)
+        await session.commit()
+        assert (await client.get("/repo/index.json", headers=cert_headers(pem))).status_code == 403
+    finally:
+        settings.repo_access = "registered"
+        session.add(settings)
+        await session.commit()

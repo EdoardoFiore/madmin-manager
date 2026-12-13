@@ -296,6 +296,7 @@ limit_req_zone \$binary_remote_addr zone=manager_register_poll:1m rate=60r/m;
 limit_req_zone \$ssl_client_s_dn zone=manager_report:10m rate=30r/m;
 # The release repository (/repo/), per address: index checks and downloads
 limit_req_zone \$binary_remote_addr zone=manager_repo:10m rate=60r/m;
+limit_conn_zone \$binary_remote_addr zone=manager_repo_conn:10m;
 
 map \$http_upgrade \$connection_upgrade {
     default upgrade;
@@ -445,11 +446,14 @@ server {
         proxy_request_buffering off;
     }
     # The release repository: instances that left keeping the security
-    # updates (certificate of scope repo) and enrolled ones
+    # updates (certificate of scope repo) and enrolled ones; anyone when
+    # Settings > Aggiornamenti makes it public (the backend decides: a
+    # request without a certificate is refused unless repo_access = public)
     location /repo/ {
-        if (\$ssl_client_verify != SUCCESS) { return 403; }
         limit_req zone=manager_repo burst=30 nodelay;
         limit_req_status 429;
+        limit_conn manager_repo_conn 4;
+        limit_conn_status 429;
         client_max_body_size 16k;
         proxy_pass http://127.0.0.1:8000;
         proxy_set_header X-Real-IP \$remote_addr;

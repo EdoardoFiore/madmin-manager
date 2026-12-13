@@ -1,7 +1,10 @@
 """
 The release repository (/repo/*, agent server): what an instance that left
 keeping the security updates (status disconnected, certificate of scope repo)
-downloads; an enrolled instance's full certificate works here too.
+downloads; an enrolled instance's full certificate works here too. With the
+setting repo_access = public anyone downloads the index and the releases
+without a certificate (a standalone MADMIN that chose this repository);
+renewing a certificate always needs one.
 
   GET  /repo/index.json, /repo/index.json.sig   the current signed index
   GET  /repo/releases/<release_id>.release      only a release the index lists
@@ -11,7 +14,8 @@ downloads; an enrolled instance's full certificate works here too.
 
 The integrity comes from the signatures (index and releases), checked by the
 instance with its own keys; the certificate only says who may download. nginx
-rate-limits /repo/ per address. Downloads are logged with the instance.
+rate-limits /repo/ per address (requests and parallel connections).
+Downloads are logged with the instance, or the address for an anonymous one.
 """
 import base64
 import logging
@@ -23,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.database import get_session
 from core.http import get_client_ip
+from core.settings.router import get_system_settings
 
 from manager import pki
 from manager.agents import protocol
@@ -35,11 +40,29 @@ logger = logging.getLogger("madmin_manager.repo")
 router = APIRouter(prefix="/repo", include_in_schema=False)
 
 
+REPO_REGISTERED = "registered"
+REPO_PUBLIC = "public"
+
+
 async def require_repo_client(request: Request, session: AsyncSession = Depends(get_session)):
+    """(instance, certificate) of a registered client."""
     found = await authenticate(session, request, scopes=(protocol.CERT_SCOPE_FULL, protocol.CERT_SCOPE_REPO))
     if found is None:
         raise HTTPException(403, "Certificato non valido o istanza revocata")
     return found
+
+
+async def repo_reader(request: Request, session: AsyncSession = Depends(get_session)):
+    """A registered client, or (None, None) when the repository is public.
+    A certificate that is not valid (revoked, another manager's) is not
+    turned into an anonymous download: 403 either way."""
+    found = await authenticate(session, request, scopes=(protocol.CERT_SCOPE_FULL, protocol.CERT_SCOPE_REPO))
+    if found is not None:
+        return found
+    presented = request.headers.get("x-ssl-client-verify", "NONE") not in ("", "NONE")
+    if not presented and (await get_system_settings(session)).repo_access == REPO_PUBLIC:
+        return None, None
+    raise HTTPException(403, "Repository riservato alle istanze registrate")
 
 
 async def index_file(session: AsyncSession, sig: bool) -> Response:
@@ -53,17 +76,17 @@ async def index_file(session: AsyncSession, sig: bool) -> Response:
 
 
 @router.get("/index.json")
-async def repo_index(client=Depends(require_repo_client), session: AsyncSession = Depends(get_session)):
+async def repo_index(client=Depends(repo_reader), session: AsyncSession = Depends(get_session)):
     return await index_file(session, False)
 
 
 @router.get("/index.json.sig")
-async def repo_index_sig(client=Depends(require_repo_client), session: AsyncSession = Depends(get_session)):
+async def repo_index_sig(client=Depends(repo_reader), session: AsyncSession = Depends(get_session)):
     return await index_file(session, True)
 
 
 @router.get("/releases/{name}")
-async def repo_release(name: str, request: Request, client=Depends(require_repo_client),
+async def repo_release(name: str, request: Request, client=Depends(repo_reader),
                        session: AsyncSession = Depends(get_session)):
     release_id = name[:-len(".release")] if name.endswith(".release") else ""
     try:
@@ -73,8 +96,11 @@ async def repo_release(name: str, request: Request, client=Depends(require_repo_
     if path is None or release_index.listed(await release_index.current(session), release_id) is None:
         raise HTTPException(404, "Release non disponibile nel repository")
     instance, cert = client
-    logger.info("repository: %s downloaded by %s (%s, %s)", release_id, instance.id, cert.scope,
-                get_client_ip(request))
+    if instance is None:
+        logger.info("repository: %s downloaded anonymously by %s", release_id, get_client_ip(request))
+    else:
+        logger.info("repository: %s downloaded by %s (%s, %s)", release_id, instance.id, cert.scope,
+                    get_client_ip(request))
     return FileResponse(path, media_type="application/octet-stream")
 
 
