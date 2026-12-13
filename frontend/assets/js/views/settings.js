@@ -95,7 +95,7 @@ const SECTIONS = [
             { k: 'autoupdate_randomize', label: 'Ritardo casuale', type: 'number', min: 0, max: 180, unit: 'minuti', col: 'col-md-4', hint: '0-180. Le istanze non si aggiornano tutte nello stesso istante.' },
         ] },
         { title: 'Firma delle release', fields: [
-            { k: 'release_keys', label: 'Chiavi pubbliche di firma', type: 'textarea', rows: 6, col: 'col-12', placeholder: '-----BEGIN PUBLIC KEY-----', hint: 'PEM, una o più. Una release caricata deve essere firmata da una di queste. Vuoto = non verificata dal manager (le istanze la verificano sempre).' },
+            { k: 'release_keys', label: 'Chiavi pubbliche di firma', type: 'textarea', rows: 6, col: 'col-12', placeholder: '-----BEGIN PUBLIC KEY-----', hint: 'PEM, una o più. Una release caricata deve essere firmata da una di queste (vuoto = non verificata dal manager; le istanze la verificano sempre). L\'indice firmato delle release le richiede.' },
         ] },
     ] },
     { group: 'Istanze', id: 'backups', icon: 'ti-database', title: 'Backup e licenze',

@@ -11,6 +11,7 @@ import { checkPermission, setPageActions } from '../app.js';
 import { fmtDate, formModal, field, notice, confirmAction } from './manager-common.js';
 
 let containerEl = null;
+let currentIndex = null;
 
 const channelBadge = (c) => c === 'stable'
     ? '<span class="badge bg-success-lt">stable</span>'
@@ -29,8 +30,8 @@ const SECURITY = { high: ['bg-orange-lt', 'sicurezza'], critical: ['bg-red-lt', 
 
 function indexCard(idx, manage) {
     const actions = manage ? `<div class="btn-list">
-        <button class="btn btn-sm btn-outline-secondary" ${actionAttrs('indexDraft')}><i class="ti ti-download me-1"></i>Esporta bozza</button>
-        <button class="btn btn-sm btn-primary" ${actionAttrs('indexUpload')}><i class="ti ti-upload me-1"></i>Carica indice firmato</button>
+        <button class="btn btn-sm btn-outline-secondary" ${actionAttrs('indexDraft')} title="Per una nuova release (sign-release.sh --index) o per rinnovare l'indice (sign-index.sh)"><i class="ti ti-download me-1"></i>Esporta bozza</button>
+        <button class="btn btn-sm btn-outline-primary" ${actionAttrs('indexUpload')}><i class="ti ti-upload me-1"></i>Carica indice firmato</button>
     </div>` : '';
     if (!idx) {
         return `<div class="card mb-3">
@@ -79,6 +80,8 @@ export async function render(container) {
             <i class="ti ti-upload me-1"></i>Carica release</button>`);
     }
     const [rows, idx] = await Promise.all([apiGet('/releases'), apiGet('/releases/index')]);
+    currentIndex = idx;
+    const entry = (id) => idx?.releases.find(e => e.release_id === id);
     container.innerHTML = `
         ${indexCard(idx, manage)}
         <div class="card">
@@ -99,9 +102,14 @@ export async function render(container) {
                     <td class="small">${fmtDate(r.uploaded_at)}<div class="text-muted">${escapeHtml(r.uploaded_by)}</div></td>
                     <td>${r.installed_on}</td>
                     <td class="text-end">${manage ? `<div class="btn-list flex-nowrap justify-content-end">
-                        ${r.channel === 'candidate'
-                            ? `<button class="btn btn-sm btn-outline-success" ${actionAttrs('releasePromote', r.id)}>Promuovi a stable</button>`
-                            : `<button class="btn btn-sm btn-outline-secondary" ${actionAttrs('releaseDemote', r.id)}>Riporta a candidate</button>`}
+                        ${idx && !entry(r.id) ? '<span class="badge bg-warning-lt" title="Non installabile finché un indice firmato non la elenca">fuori indice</span>' : ''}
+                        ${idx && entry(r.id)?.withdrawn ? '<span class="badge bg-secondary-lt">ritirata</span>' : ''}
+                        ${r.channel === 'candidate' && (!idx || (entry(r.id) && !entry(r.id).withdrawn))
+                            ? `<button class="btn btn-sm btn-outline-success" ${actionAttrs('releasePromote', r.id)}>Promuovi a stable</button>` : ''}
+                        ${r.channel === 'stable' && !idx
+                            ? `<button class="btn btn-sm btn-outline-secondary" ${actionAttrs('releaseDemote', r.id)}>Riporta a candidate</button>` : ''}
+                        ${idx && entry(r.id) && !entry(r.id).withdrawn
+                            ? `<button class="btn btn-sm btn-outline-warning" ${actionAttrs('releaseWithdraw', r.id)}>Ritira</button>` : ''}
                         <button class="btn btn-sm btn-ghost-danger" ${actionAttrs('releaseDelete', r.id)}><i class="ti ti-trash"></i></button>
                     </div>` : ''}</td>
                 </tr>`).join('') || '<tr><td colspan="9" class="text-muted">Nessuna release caricata</td></tr>'}
@@ -109,10 +117,28 @@ export async function render(container) {
         </div>`;
 }
 
-registerActions({
-    indexDraft: async () => {
+// A change of the signed index: the draft (button in the steps), the two signed files
+function indexChange(title, steps) {
+    formModal(title, `
+        ${notice('info', '', [...steps,
+            ['ti-shield-check', 'Il manager accetta solo un indice firmato da una chiave delle impostazioni, non scaduto e con serial maggiore dell\'attuale. Le istanze lo verificano con le proprie chiavi.']])}
+        ${field('index', 'index.json', { type: 'file', required: true, attrs: 'accept=".json"' })}
+        ${field('sig', 'index.json.sig', { type: 'file', required: true, attrs: 'accept=".sig"' })}`,
+    async (form) => {
+        const index = form.elements.index.files[0];
+        const sig = form.elements.sig.files[0];
+        if (!index || !sig) throw new Error('Scegli i due file');
+        const r = await apiPost('/releases/index', { index_b64: await fileB64(index), sig_b64: await fileB64(sig) });
+        showToast(`Indice n. ${r.serial} caricato`, 'success');
+        render(containerEl);
+    }, { submitText: 'Carica', icon: 'ti-upload' });
+}
+
+const actions = {
+    indexDraft: async (mode, id) => {
         try {
-            const res = await apiFetch('/releases/index/draft');
+            const q = mode && id ? `?${mode}=${encodeURIComponent(id)}` : '';
+            const res = await apiFetch(`/releases/index/draft${q}`);
             if (!res.ok) throw new Error(_extractDetail(await res.json().catch(() => ({}))) || `HTTP ${res.status}`);
             const url = URL.createObjectURL(await res.blob());
             const a = Object.assign(document.createElement('a'), { href: url, download: 'index.draft.json' });
@@ -122,33 +148,34 @@ registerActions({
             URL.revokeObjectURL(url);
         } catch (e) { showToast(e.message, 'error'); }
     },
-    indexUpload: () => {
-        formModal('Carica indice firmato', `
-            ${notice('info', '', [
-                ['ti-download', 'Esporta la bozza, controllala e firmala sulla macchina offline: <code>bash scripts/sign-index.sh index.draft.json chiave.pem</code>.'],
-                ['ti-shield-check', 'Il manager accetta solo un indice firmato da una chiave delle impostazioni, non scaduto e con serial maggiore dell\'attuale. Le istanze lo verificano con le proprie chiavi.']])}
-            ${field('index', 'index.json', { type: 'file', required: true, attrs: 'accept=".json"' })}
-            ${field('sig', 'index.json.sig', { type: 'file', required: true, attrs: 'accept=".sig"' })}`,
-        async (form) => {
-            const index = form.elements.index.files[0];
-            const sig = form.elements.sig.files[0];
-            if (!index || !sig) throw new Error('Scegli i due file');
-            const r = await apiPost('/releases/index', { index_b64: await fileB64(index), sig_b64: await fileB64(sig) });
-            showToast(`Indice n. ${r.serial} caricato`, 'success');
-            render(containerEl);
-        }, { submitText: 'Carica', icon: 'ti-upload' });
-    },
+    indexUpload: () => indexChange('Carica indice firmato', [
+        ['ti-download', 'Esporta la bozza, controllala e firmala sulla macchina offline: <code>bash scripts/sign-index.sh index.draft.json chiave.pem</code>.']]),
+    releaseWithdraw: (id) => indexChange(`Ritira ${id}`, [
+        ['ti-download', `<button type="button" class="btn btn-sm btn-outline-secondary" ${actionAttrs('indexDraft', 'withdraw', id)}><i class="ti ti-download me-1"></i>Scarica la bozza</button> con la release ritirata.`],
+        ['ti-signature', 'Sulla macchina offline: <code>bash scripts/sign-index.sh index.draft.json chiave.pem</code>.'],
+        ['ti-ban', 'Le istanze non la installano più (né dal manager né dal rescue); chi la ha già resta così.']]),
+    releasePromoteSigned: (id) => indexChange(`Promuovi ${id} a stable`, [
+        ['ti-download', `<button type="button" class="btn btn-sm btn-outline-secondary" ${actionAttrs('indexDraft', 'promote', id)}><i class="ti ti-download me-1"></i>Scarica la bozza</button> con la release in stable.`],
+        ['ti-signature', 'Sulla macchina offline: <code>bash scripts/sign-index.sh index.draft.json chiave.pem</code>.'],
+        ['ti-stack-push', 'Caricato l\'indice, la release è stable: installabile da tutte le istanze e con i rollout.']]),
     releaseUpload: () => {
         formModal('Carica release', `
             ${notice('info', '', [
-                ['ti-file-certificate', 'Un file <code>.release</code> firmato con <code>scripts/sign-release.sh</code>.'],
-                ['ti-shield-check', 'Il manager controlla formato, integrità e firma (se le chiavi sono nelle impostazioni); le istanze la verificano comunque.'],
-                ['ti-flask', 'Entra come <b>candidate</b>: provala su un\'istanza, poi promuovila a stable.']])}
+                ['ti-download', `Prima della firma: <button type="button" class="btn btn-sm btn-outline-secondary" ${actionAttrs('indexDraft')}><i class="ti ti-download me-1"></i>Scarica la bozza dell'indice</button>`],
+                ['ti-signature', 'Sulla macchina offline: <code>bash scripts/sign-release.sh --index index.draft.json madmin-&lt;id&gt;.unsigned.tar chiave.pem</code> scrive il <code>.release</code>, <code>index.json</code> e <code>index.json.sig</code>.'],
+                ['ti-shield-check', 'Il manager controlla formato, integrità e firme; le istanze le verificano comunque.'],
+                ['ti-flask', 'Entra come <b>candidate</b>: provala su un\'istanza di test, poi promuovila a stable.']])}
             ${field('file', 'File .release', { type: 'file', required: true, attrs: 'accept=".release"' })}
+            ${field('index', 'index.json', { type: 'file', attrs: 'accept=".json"' })}
+            ${field('sig', 'index.json.sig', { type: 'file', attrs: 'accept=".sig"' })}
             ${field('notes', 'Note', { maxlength: 200, example: 'correzione VPN, kernel module X' })}`,
         async (form) => {
             const file = form.elements.file.files[0];
             if (!file) throw new Error('Scegli un file');
+            const index = form.elements.index.files[0];
+            const sig = form.elements.sig.files[0];
+            if (!!index !== !!sig) throw new Error('Servono entrambi: index.json e index.json.sig');
+            if (currentIndex && !index && !confirm('Senza un nuovo indice firmato la release non sarà installabile. Caricarla lo stesso?')) return;
             const res = await apiFetch('/releases', {
                 method: 'POST', body: file,
                 headers: { 'Content-Type': 'application/octet-stream',
@@ -156,11 +183,21 @@ registerActions({
             });
             if (!res.ok) throw new Error(_extractDetail(await res.json().catch(() => ({}))) || `HTTP ${res.status}`);
             const r = await res.json();
-            showToast(`Release ${r.id} caricata`, 'success');
+            if (index) {
+                try {
+                    const i = await apiPost('/releases/index', { index_b64: await fileB64(index), sig_b64: await fileB64(sig) });
+                    showToast(`Release ${r.id} e indice n. ${i.serial} caricati`, 'success');
+                } catch (e) {
+                    showToast(`Release ${r.id} caricata, indice rifiutato: ${e.message}`, 'error', 12000);
+                }
+            } else {
+                showToast(`Release ${r.id} caricata`, 'success');
+            }
             render(containerEl);
         }, { submitText: 'Carica', icon: 'ti-upload' });
     },
     releasePromote: async (id) => {
+        if (currentIndex) return actions.releasePromoteSigned(id);
         if (!await confirmAction({ title: 'Promuovi a stable', tone: 'success', icon: 'ti-rosette', confirmText: 'Promuovi',
             intro: `<span class="font-monospace">${escapeHtml(id)}</span> diventa <b>stable</b>.`,
             items: [['ti-stack-push', 'Potrà essere distribuita con i rollout a gruppi di istanze.'],
@@ -180,4 +217,5 @@ registerActions({
         try { await apiDelete(`/releases/${encodeURIComponent(id)}`); render(containerEl); }
         catch (e) { showToast(e.message, 'error'); }
     },
-});
+};
+registerActions(actions);
