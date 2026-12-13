@@ -68,10 +68,13 @@ A reinstall keeps the instance's identity with a re-enroll token (instance page 
 
 ### Releases and updates
 
-1. Build on an Ubuntu 24.04 machine: `bash scripts/build-release.sh` (a critical OSV advisory in the wheels stops it; see `scripts/osv-waivers.txt`).
-2. Sign on the offline machine: `bash scripts/sign-release.sh dist/<file>.unsigned.tar <key.pem>`.
-3. Upload in Release (candidate). Try it on one instance (instance page → Aggiorna).
-4. Promote to stable, then a rollout (below).
+1. Build on an Ubuntu 26.04 machine: `bash scripts/build-release.sh` (a critical OSV advisory in the wheels stops it; see `scripts/osv-waivers.txt`).
+2. Release → Carica release → Scarica la bozza dell'indice. The draft carries the MADMIN venv vulnerabilities found on the instances (listed on the Release page).
+3. Sign on the offline machine: `bash scripts/sign-release.sh --index index.draft.json dist/<file>.unsigned.tar <key.pem>`. The vulnerabilities the release fixes become its fixes, and its security level follows from them (critical/high: installed automatically, see Automatic updates in `PROTOCOL.md`); `--security` forces a level. The list of the fleet's vulnerabilities is never signed.
+4. Upload the three files in Release (candidate). Try it on one instance (instance page → Aggiorna).
+5. Promote to stable (draft, `sign-index.sh`, upload), then a rollout (below).
+
+Step by step: MADMIN `docs/PUBBLICARE-RELEASE.md`.
 
 A failed update rolls back by itself (release, database, units). The instance page shows the journal and the log tail; an e-mail goes to the superusers.
 
@@ -79,7 +82,7 @@ A failed update rolls back by itself (release, database, units). The instance pa
 
 Rollout → Nuovo rollout: action (MADMIN update, package upgrade, reboot, backup), selection (group, labels, "skip who already has"), concurrency, canary, wait after the canary (0 = confirmation), stop threshold, maintenance windows, expiry.
 
-- Canary: the instances labelled `canary=true` go first. Keep a few low-risk instances with that label.
+- Canary: the instances labelled `canary` (any value but empty, `0`, `false`, `no`, `off`; `canary=true` is the usual one) go first. They are also ring 0 of the automatic updates. Keep a few low-risk instances with that label.
 - Only online instances are started; an offline one waits while the rollout lasts.
 - Halted (threshold or canary failure): look at the failed targets, then Riprendi (the failures seen are accepted) or Riprova falliti.
 - Maintenance windows: group edit → Finestra di manutenzione (manager's local time; a customer without one uses its partner's).
@@ -95,7 +98,7 @@ A reboot with a newer kernel installed boots it **on trial**: the old kernel sta
 How it works ("Come funziona" on the Vulnerabilità page): the instance sends its packages (OS and MADMIN venv) and the available updates when they change; the manager checks them against OSV and the Ubuntu tracker status of each CVE (daily and at every change); each finding gets a status:
 
 - **Correggibile**: the fix is in the Ubuntu archive. The instance's Sistema tab shows which update installs it.
-- **Serve release MADMIN**: a Python package of the MADMIN venv with a fixed version: build a release with the newer package (`requirements.lock`).
+- **Serve release MADMIN**: a Python package of the MADMIN venv with a fixed version: build a release with the newer package (`requirements.lock`). The index draft carries these findings, and `sign-release.sh --index` gives the release the ones it fixes and the security level they call for.
 - **In arrivo** (pending), **Senza correzione** (needed, triage, deferred), **Non verrà corretta** (ignored, eol, ESM only), **Da verificare** (Ubuntu's data older than the installed version).
 
 Only fixable critical findings raise the menu badge and the e-mail.

@@ -145,7 +145,7 @@ Il manager custodisce e distribuisce le release di MADMIN, ma non firma niente: 
 
 1. build (`build-release.sh`) sulla macchina di build;
 2. **Release → Carica release → Scarica la bozza dell'indice**;
-3. sulla macchina offline `sign-release.sh --index index.draft.json <release>.unsigned.tar <chiave>` (una passphrase);
+3. sulla macchina offline `sign-release.sh --index index.draft.json <release>.unsigned.tar <chiave>` (una passphrase): le vulnerabilità *Serve release MADMIN* che la release corregge diventano le sue correzioni, e ne seguono il livello di sicurezza e l'installazione automatica;
 4. **Carica release** con i tre file (`.release`, `index.json`, `index.json.sig`);
 5. prova su un'istanza di test, poi **Promuovi a stable** (bozza, `sign-index.sh`, carica) e **Rollout**.
 
