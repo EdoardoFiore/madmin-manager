@@ -94,6 +94,9 @@ const SECTIONS = [
             { k: 'autoupdate_tz', label: 'Fuso orario', col: 'col-6 col-md-5', list: 'settings-timezones', placeholder: 'Europe/Rome' },
             { k: 'autoupdate_randomize', label: 'Ritardo casuale', type: 'number', min: 0, max: 180, unit: 'minuti', col: 'col-md-4', hint: '0-180. Le istanze non si aggiornano tutte nello stesso istante.' },
         ] },
+        { title: 'Aggiornamenti automatici di MADMIN', note: 'Le release di sicurezza (e alla fine del supporto la più recente) si installano da sole, di notte all\'ora qui sopra, a turni: il turno 0 sono le istanze con l\'etichetta <code>canary</code>, la prima notte dopo l\'uscita; le altre si dividono negli altri turni, una notte dopo l\'altra. Release → Sospendi diffusione ferma una release per al massimo 7 giorni.', fields: [
+            { k: 'update_rings', label: 'Turni', type: 'number', min: 1, max: 8, col: 'col-md-4', hint: '1-8. Con 1 tutte la prima notte; con 4: canary la prima notte, le altre in tre notti.' },
+        ] },
         { title: 'Firma delle release', fields: [
             { k: 'release_keys', label: 'Chiavi pubbliche di firma', type: 'textarea', rows: 6, col: 'col-12', placeholder: '-----BEGIN PUBLIC KEY-----', hint: 'PEM, una o più. Una release caricata deve essere firmata da una di queste (vuoto = non verificata dal manager; le istanze la verificano sempre). L\'indice firmato delle release le richiede.' },
         ] },

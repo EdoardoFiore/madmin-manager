@@ -5,7 +5,7 @@
  * The signed release index lists what the instances may install from here:
  * exported as a draft, signed offline (scripts/sign-index.sh), uploaded.
  */
-import { apiFetch, apiGet, apiPost, apiPatch, apiDelete, _extractDetail } from '../api.js';
+import { apiFetch, apiGet, apiPost, apiPatch, apiPut, apiDelete, _extractDetail } from '../api.js';
 import { escapeHtml, showToast, confirmDialog, actionAttrs, registerActions } from '../utils.js';
 import { checkPermission, setPageActions } from '../app.js';
 import { fmtDate, formModal, field, notice, confirmAction } from './manager-common.js';
@@ -105,6 +105,10 @@ export async function render(container) {
                     <td class="text-end">${manage ? `<div class="btn-list flex-nowrap justify-content-end">
                         ${idx && !entry(r.id) ? '<span class="badge bg-warning-lt" title="Non installabile finché un indice firmato non la elenca">fuori indice</span>' : ''}
                         ${idx && entry(r.id)?.withdrawn ? '<span class="badge bg-secondary-lt">ritirata</span>' : ''}
+                        ${held(r) ? `<span class="badge bg-orange-lt" title="Le istanze non la installano da sole fino al ${escapeHtml(fmtDate(r.hold_until))} (${escapeHtml(r.hold_by)}); al massimo 7 giorni dall'uscita">diffusione sospesa</span>
+                            <button class="btn btn-sm btn-outline-secondary" ${actionAttrs('releaseResume', r.id)}>Riprendi</button>`
+                            : idx && entry(r.id) && !entry(r.id).withdrawn && r.channel === 'stable'
+                            ? `<button class="btn btn-sm btn-outline-warning" ${actionAttrs('releaseHold', r.id)} title="Ferma le installazioni automatiche (sicurezza, fine supporto) di questa release">Sospendi diffusione</button>` : ''}
                         ${r.channel === 'candidate' && (!idx || (entry(r.id) && !entry(r.id).withdrawn))
                             ? `<button class="btn btn-sm btn-outline-success" ${actionAttrs('releasePromote', r.id)}>Promuovi a stable</button>` : ''}
                         ${r.channel === 'stable' && !idx
@@ -135,7 +139,26 @@ function indexChange(title, steps) {
     }, { submitText: 'Carica', icon: 'ti-upload' });
 }
 
+const held = (r) => r.hold_until && new Date(`${r.hold_until}Z`) > new Date();
+
 const actions = {
+    releaseHold: (id) => {
+        formModal(`Sospendi diffusione di ${id}`, `
+            ${notice('warning', '', [
+                ['ti-player-pause', 'Le istanze non la installano da sole (aggiornamenti di sicurezza e di fine supporto) finché la sospensione dura.'],
+                ['ti-clock', 'Al massimo 7 giorni dall\'uscita della release: dopo le istanze la installano comunque, perché una correzione di sicurezza non si ferma. Intanto ritirala o pubblica una correzione.'],
+                ['ti-info-circle', 'Rollout e "Aggiorna MADMIN" non cambiano. Le istanze lo sanno al report successivo.']])}
+            ${field('days', 'Giorni', { type: 'number', required: true, min: 1, max: 7, value: '3' })}`,
+        async (form) => {
+            await apiPut(`/releases/${encodeURIComponent(id)}/hold`, { days: Number(form.elements.days.value) });
+            showToast('Diffusione sospesa', 'success');
+            render(containerEl);
+        }, { submitText: 'Sospendi', icon: 'ti-player-pause' });
+    },
+    releaseResume: async (id) => {
+        try { await apiDelete(`/releases/${encodeURIComponent(id)}/hold`); render(containerEl); }
+        catch (e) { showToast(e.message, 'error'); }
+    },
     indexDraft: async (mode, id) => {
         try {
             const q = mode && id ? `?${mode}=${encodeURIComponent(id)}` : '';

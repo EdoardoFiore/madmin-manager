@@ -691,6 +691,7 @@ async function overview(el, i) {
                     ['Versione MADMIN', escapeHtml(i.madmin_version || '-')],
                     ['Build', `<span class="font-monospace">${escapeHtml(i.build || '-')}</span>${i.layout < 1 ? ' <span class="badge bg-secondary-lt" title="Installazione senza updater: per aggiornarla va reinstallata">senza updater</span>' : ''}`],
                     ['Ultimo aggiornamento', updateText(i.update)],
+                    ['Aggiornamento automatico', autoupdateText(i.autoupdate)],
                     ['Sistema', escapeHtml(`${f.os || '-'} (kernel ${f.kernel || '?'})`)],
                     ['Machine ID', `<span class="font-monospace small">${escapeHtml(f.machine_id || '-')}</span>`],
                     ['Avvio', fmtDate(f.boot_time)],
@@ -1334,6 +1335,26 @@ function updateText(u) {
     return `<span class="font-monospace">${escapeHtml(u.release_id)}</span> <span class="badge ${cls}">${label}</span>
         ${u.result === 'running' || u.result === 'verifying' ? `<span class="text-muted small">(${escapeHtml(u.step || '')})</span>` : ''}
         <div class="text-muted small">${fmtDate(u.updated_at)}${u.detail ? ` · ${escapeHtml(u.detail)}` : ''}</div>`;
+}
+
+const AUTO_REASONS = { security: 'sicurezza', eol: 'fine supporto' };
+
+/** report.state.autoupdate: the automatic update the instance planned. */
+function autoupdateText(a) {
+    const p = a?.planned;
+    const last = a?.last;
+    const parts = [];
+    if (p?.release_id) {
+        parts.push(`<span class="font-monospace">${escapeHtml(p.release_id)}</span>
+            <span class="badge bg-azure-lt">${escapeHtml(AUTO_REASONS[p.reason] || p.reason)}</span>
+            <span class="text-muted small">${escapeHtml(fmtDate(p.at))}</span>`);
+    } else {
+        parts.push('<span class="text-muted">nessuno pianificato</span>');
+    }
+    if (last?.release_id) {
+        parts.push(`<div class="text-muted small">ultimo: ${escapeHtml(last.release_id)} (${escapeHtml(AUTO_REASONS[last.reason] || last.reason)}) · ${escapeHtml(last.result)}</div>`);
+    }
+    return parts.join('');
 }
 
 function progressText(p) {
