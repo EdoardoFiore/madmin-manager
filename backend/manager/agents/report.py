@@ -48,7 +48,7 @@ from manager.instances.service import apply_facts, close_support_sessions, forge
 from . import dispatcher, protocol
 from .auth import authenticate
 from .reconcile import reconcile
-from .registry import AgentSession, registry
+from .registry import AgentSession, registry, tls_group
 
 logger = logging.getLogger("madmin_manager.agents")
 
@@ -301,6 +301,7 @@ async def report(request: Request, session: AsyncSession = Depends(get_session))
         st.connected_at = utcnow
         logger.info("Instance %s (%s) reporting from %s", instance.name, instance.id, source_ip)
     st.revision = revision
+    st.tls_group = tls_group(request.headers.get("x-ssl-group", ""))
     if instance.protocol != protocol.PROTOCOL_VERSION or instance.protocol_revision != revision:
         instance.protocol = protocol.PROTOCOL_VERSION
         instance.protocol_revision = revision

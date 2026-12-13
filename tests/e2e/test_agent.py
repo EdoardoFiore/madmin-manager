@@ -2,6 +2,7 @@
 enrollment pinned by the token, reports over mTLS, commands in the
 answers, the session channel only when asked, the refusals."""
 import asyncio
+import ssl
 import time
 
 import pytest
@@ -63,6 +64,15 @@ def test_quiet_report(agent):
     assert out["v"] == 1 and out["revision"] == 1 and "want" not in out and out["commands"] == []
     assert 5 <= out["next_in"] <= 600
     assert set(out["config"]) >= {"report_interval", "facts_interval", "backoff_max"}
+
+
+def test_tls_group_of_the_channel(admin, agent):
+    # nginx passes the negotiated group ($ssl_curve): hybrid post-quantum
+    # where the runner's OpenSSL (shared with nginx) is 3.5+ (Ubuntu 26.04)
+    assert agent.report()[0] == 200
+    tls = _instance(admin, agent)["tls"]
+    assert tls and tls["group"], tls
+    assert tls["pq"] == (ssl.OPENSSL_VERSION_INFO >= (3, 5)), (ssl.OPENSSL_VERSION, tls)
 
 
 def test_changed_facts_are_wanted(agent):

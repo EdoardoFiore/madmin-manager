@@ -16,6 +16,7 @@ three times the next_in it was given) or while its session is open.
 """
 import asyncio
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -71,6 +72,9 @@ class AgentState:
     revision: int = protocol.PROTOCOL_REVISION
     # Link mode of the last report (protocol.LINK_MODES)
     mode: str = protocol.MODE_MANAGED
+    # TLS key exchange group of the last report, as nginx saw it ($ssl_curve):
+    # "X25519MLKEM768" is hybrid post-quantum, "X25519" classic; "" unknown
+    tls_group: str = ""
     connected_at: datetime = field(default_factory=datetime.utcnow)   # first report of this online streak
     last_report: float = 0.0          # monotonic
     next_in: int = 60
@@ -96,6 +100,22 @@ class AgentState:
 
     def online(self, now: Optional[float] = None) -> bool:
         return self.session is not None or self.reporting(now)
+
+
+_TLS_GROUP_RE = re.compile(r"[A-Za-z0-9_.:-]{1,48}")
+
+
+def tls_group(raw: str) -> str:
+    """The group name nginx passed (X-SSL-Group), "" if missing or odd."""
+    raw = (raw or "").strip()
+    return raw if _TLS_GROUP_RE.fullmatch(raw) else ""
+
+
+def tls_pq(group: str) -> bool:
+    """A hybrid or pure ML-KEM group (X25519MLKEM768, SecP256r1MLKEM768,
+    SecP384r1MLKEM1024, MLKEM768...): the key exchange resists a quantum
+    attacker recording the traffic today."""
+    return "MLKEM" in group.upper()
 
 
 class Registry:

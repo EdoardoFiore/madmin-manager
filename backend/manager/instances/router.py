@@ -23,7 +23,7 @@ from core.settings.router import get_system_settings
 
 from manager.agents import protocol
 from manager.agents.dispatcher import check_capability, queue_command
-from manager.agents.registry import registry
+from manager.agents.registry import registry, tls_pq
 from manager.models import (AgentCertificate, Backup, Command, EnrollmentRequest, EnrollmentToken, Finding,
                         Instance, InstanceAddress, InstanceGroup, InstanceInventory, InventoryChange, License,
                         SupportRequest, SupportSession)
@@ -74,6 +74,7 @@ def instance_out(i: Instance, detail: bool = False) -> dict:
         "status": i.status, "online": conn is not None,
         "link_mode": i.link_mode, "left_at": i.left_at.isoformat() if i.left_at else None,
         "connected_at": conn.connected_at.isoformat() if conn else None,
+        "tls": {"group": conn.tls_group, "pq": tls_pq(conn.tls_group)} if conn and conn.tls_group else None,
         "last_seen_at": i.last_seen_at.isoformat() if i.last_seen_at else None,
         "last_ip": i.last_ip, "hostname": i.hostname, "madmin_version": i.madmin_version,
         "build": i.build, "layout": i.layout, "update": _json(i.update_json, {}),

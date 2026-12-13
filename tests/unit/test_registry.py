@@ -185,3 +185,16 @@ def test_payload_and_frame():
     assert "timeout" not in dispatcher._payload("c", protocol.CMD_PING, {}, "op", exp)
     msg = protocol.parse(dispatcher._frame("cmd-1", protocol.CMD_PING, {}, "op", exp))
     assert msg["id"] == "cmd-1" and msg["type"] == protocol.CMD and "id" not in msg["payload"]
+
+
+def test_tls_group_from_nginx():
+    from manager.agents.registry import tls_group, tls_pq
+    assert tls_group("X25519MLKEM768") == "X25519MLKEM768"
+    assert tls_group(" X25519 ") == "X25519"
+    # Missing, nginx's "" or anything that is not a group name
+    for raw in ("", None, "x" * 49, "X25519 <script>", "a\nb"):
+        assert tls_group(raw) == ""
+    for group in ("X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "MLKEM768", "x25519mlkem768"):
+        assert tls_pq(group)
+    for group in ("X25519", "prime256v1", "secp384r1", "ffdhe2048", ""):
+        assert not tls_pq(group)

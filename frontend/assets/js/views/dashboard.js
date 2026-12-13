@@ -76,6 +76,14 @@ async function load(container) {
         stat('Licenze attive', d.licenses.active, { icon: 'ti-certificate', href: '#licenses',
             sub: Object.keys(d.licenses.features).length ? `${Object.keys(d.licenses.features).length} feature` : '' }),
     ];
+    // Agent channel: how many online instances negotiate a post-quantum key exchange
+    const tlsKnown = online.filter(i => i.tls);
+    if (tlsKnown.length) {
+        const pq = tlsKnown.filter(i => i.tls.pq).length;
+        stats.push(stat('Canale post-quantum', `${pq}/${tlsKnown.length}`, {
+            cls: pq === tlsKnown.length ? 'text-success' : 'text-warning', icon: 'ti-shield-lock',
+            sub: pq === tlsKnown.length ? 'tutte le online con ML-KEM' : `${tlsKnown.length - pq} online con scambio classico` }));
+    }
     if (manager) {
         stats.push(stat('Sessioni di supporto', d.open_support_sessions, { cls: d.open_support_sessions ? 'text-warning' : '',
             icon: 'ti-lifebuoy', href: '#support', sub: 'aperte ora' }));

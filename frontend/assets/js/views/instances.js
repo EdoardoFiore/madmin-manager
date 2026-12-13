@@ -62,6 +62,15 @@ const STATUS_FILTERS = [
 let collapsed = new Set();
 try { collapsed = new Set(JSON.parse(localStorage.getItem(COLLAPSED_KEY) || '[]')); } catch { /* all open */ }
 
+// Key exchange of the agent channel, from the last report (nginx $ssl_curve)
+function tlsText(tls) {
+    if (!tls) return '-';
+    const badge = tls.pq
+        ? '<span class="badge bg-success-lt ms-1" title="Scambio di chiavi ibrido con ML-KEM: il traffico registrato oggi resta protetto anche da un futuro computer quantistico">post-quantum</span>'
+        : '<span class="badge bg-warning-lt ms-1" title="Scambio di chiavi solo classico: serve OpenSSL 3.5 su entrambi i lati (Ubuntu 26.04)">classico</span>';
+    return `<span class="font-monospace">${escapeHtml(tls.group)}</span>${badge}`;
+}
+
 function saveCollapsed() {
     try { localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...collapsed])); } catch { /* not remembered */ }
 }
@@ -700,6 +709,7 @@ async function overview(el, i) {
                 <div class="col-lg-6">${kv([
                     ['IP sorgente', escapeHtml(i.last_ip || '-')],
                     ['Connessa da', i.online ? fmtDate(i.connected_at) : '-'],
+                    ['Canale TLS', tlsText(i.tls)],
                     ['Ultimo contatto', `${fmtDate(i.last_seen_at)} (${relTime(i.last_seen_at)})`],
                     ['Registrata', fmtDate(i.enrolled_at)],
                     ['Certificato fino al', fmtDate(i.certificate_expires_at)],

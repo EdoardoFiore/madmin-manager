@@ -2,7 +2,7 @@
 # =================================================================
 #                     MADMIN Manager - Installer
 # =================================================================
-# Ubuntu 24.04. Installs the manager in /opt/madmin-manager:
+# Ubuntu 24.04 or 26.04. Installs the manager in /opt/madmin-manager:
 #   - PostgreSQL database, venv, systemd unit (user madmin-manager, not root)
 #   - PKI: agent CA, agent endpoint certificate, SSH CA, license key
 #   - nginx: UI on --ui-port (443), agent endpoint with client
@@ -284,6 +284,7 @@ proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 proxy_set_header X-Forwarded-Proto $scheme;
 proxy_set_header X-SSL-Client-Verify "";
 proxy_set_header X-SSL-Client-Cert "";
+proxy_set_header X-SSL-Group "";
 EOF
 
 cat > /etc/nginx/sites-available/madmin-manager.conf << EOF
@@ -426,6 +427,9 @@ server {
         proxy_set_header X-Forwarded-For \$remote_addr;
         proxy_set_header X-SSL-Client-Verify \$ssl_client_verify;
         proxy_set_header X-SSL-Client-Cert \$ssl_client_escaped_cert;
+        # Key exchange group of this connection (X25519MLKEM768 = hybrid
+        # post-quantum): shown per instance and on the dashboard
+        proxy_set_header X-SSL-Group \$ssl_curve;
         proxy_read_timeout 60s;
     }
     location /agent/ {
