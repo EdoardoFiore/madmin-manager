@@ -126,3 +126,25 @@ def test_history_keeps_at_most_32_interfaces():
 def test_history_of_non_objects():
     for raw in (None, [], "x", {"hours": 1}, {"hours": 1, "system": []}):
         assert report.clean_history(raw) is None
+
+
+def test_autoupdate_state_keeps_the_documented_fields():
+    out = report._autoupdate({"planned": {"release_id": "2.49.0+abc", "reason": "security", "at": "x" * 200,
+                                          "sha256": "f" * 64, "extra": {"a": 1}},
+                              "last": {"release_id": "2.48.0+abc", "reason": "eol", "at": 1765000000,
+                                       "result": "<b>ok</b>"}, "other": 1})
+    assert out["planned"] == {"release_id": "2.49.0+abc", "reason": "security", "at": "x" * 80}
+    assert out["last"] == {"release_id": "2.48.0+abc", "reason": "eol", "at": 1765000000, "result": "<b>ok</b>"}
+    assert report._autoupdate({"planned": "soon"}) == {"planned": None, "last": None}
+    assert report._autoupdate([1]) is None
+
+
+def test_canary_label():
+    class I:
+        labels_json = ""
+    for labels, canary in (({"canary": "si"}, True), ({"canary": True}, True), ({"canary": "0"}, False),
+                           ({"canary": "No"}, False), ({"canary": ""}, False), ({"site": "a"}, False), ([], False)):
+        I.labels_json = __import__("json").dumps(labels)
+        assert report.is_canary(I) is canary, labels
+    I.labels_json = "{broken"
+    assert report.is_canary(I) is False

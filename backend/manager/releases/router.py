@@ -176,6 +176,46 @@ async def delete_release(release_id: str, session: AsyncSession = Depends(get_se
     service.remove_file(release_id)
 
 
+class HoldIn(BaseModel):
+    days: int = Field(ge=1, le=protocol.UPDATE_HOLD_MAX_DAYS)
+
+
+def _rollout_changed() -> None:
+    from manager.agents.report import invalidate_config
+    invalidate_config()
+
+
+@router.put("/releases/{release_id}/hold")
+async def hold_release(release_id: str, body: HoldIn, session: AsyncSession = Depends(get_session),
+                       user: User = Depends(require_permission("manager.manage"))):
+    """"Sospendi diffusione": the instances do not install it automatically
+    for `days` (they honour a hold at most UPDATE_HOLD_MAX_DAYS after the
+    release's publication: a security fix is delayed, never stopped).
+    Rollouts and "Aggiorna" are not affected."""
+    row = await session.get(Release, release_id)
+    if row is None:
+        raise HTTPException(404, "Release non trovata")
+    row.hold_until = datetime.utcnow() + timedelta(days=body.days)
+    row.hold_by = user.username[:100]
+    session.add(row)
+    await session.commit()
+    _rollout_changed()
+    return release_out(row)
+
+
+@router.delete("/releases/{release_id}/hold")
+async def release_hold(release_id: str, session: AsyncSession = Depends(get_session),
+                       user: User = Depends(require_permission("manager.manage"))):
+    row = await session.get(Release, release_id)
+    if row is None:
+        raise HTTPException(404, "Release non trovata")
+    row.hold_until, row.hold_by = None, ""
+    session.add(row)
+    await session.commit()
+    _rollout_changed()
+    return release_out(row)
+
+
 class UpdateIn(BaseModel):
     release_id: str = Field(max_length=80)
     # Health gate on the instance (seconds); default: the updater's (5 minutes)

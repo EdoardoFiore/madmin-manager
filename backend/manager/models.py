@@ -85,6 +85,7 @@ class Instance(SQLModel, table=True):
     features_json: str = Field(default="[]")      # agent features from the reports
     trusted_ca_json: str = Field(default="[]")    # CA fingerprints the agent trusts (report.state.ca)
     update_json: str = Field(default="{}")        # updater journal (report.state.update)
+    autoupdate_json: str = Field(default="{}")    # automatic update planned and last (report.state.autoupdate)
     # Rescue (madmin-rescue, when MADMIN is down): last report and the one
     # action a superuser queued for it {id, action, release_id?, sha256?, by, at, status}
     rescue_json: str = Field(default="{}")
@@ -327,6 +328,10 @@ class Release(SQLModel, table=True):
     notes: str = Field(default="", max_length=1000)
     uploaded_by: str = Field(default="", max_length=100)
     uploaded_at: datetime = Field(default_factory=datetime.utcnow)
+    # "Sospendi diffusione": the instances do not install it automatically
+    # until then (they honour it at most UPDATE_HOLD_MAX_DAYS after publication)
+    hold_until: Optional[datetime] = Field(default=None)
+    hold_by: str = Field(default="", max_length=100)
 
 
 class ReleaseIndex(SQLModel, table=True):

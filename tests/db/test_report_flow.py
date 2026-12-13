@@ -372,3 +372,35 @@ async def test_unenroll_without_body_decommissions(client, session, agent):
     r = await client.post("/agent/unenroll", headers=cert_headers(pem))
     assert r.status_code == 200 and r.json() == {}
     assert (await _instance(session, inst.id)).status == "decommissioned"
+
+
+async def test_rings_and_hold_in_the_answer(client, session, agent):
+    """answer.updates: the ring (0 with the canary label) and the releases on
+    hold; state.autoupdate kept on the instance."""
+    from datetime import datetime, timedelta
+    from manager.agents import report
+    from manager.models import Release
+    inst, pem, _ = agent
+    report.invalidate_config()
+    a = (await post(client, pem, body(inst))).json()
+    assert a["updates"]["ring"] == protocol.update_ring(inst.id, 4) and a["updates"]["ring"] > 0
+
+    row = await _instance(session, inst.id)
+    row.labels_json = json.dumps({"canary": "si"})
+    session.add(row)
+    now = datetime.utcnow()
+    session.add(Release(id="9.1.0+held", version="9.1.0", build="held", sha256="0" * 64,
+                        hold_until=now + timedelta(days=2), hold_by="ann"))
+    session.add(Release(id="9.0.0+over", version="9.0.0", build="over", sha256="0" * 64,
+                        hold_until=now - timedelta(minutes=1)))
+    await session.commit()
+    report.invalidate_config()
+    planned = {"release_id": "9.1.0+held", "reason": "security", "at": "2026-12-14T03:12:00+00:00"}
+    a = (await post(client, pem, body(inst, state={"autoupdate": {"planned": planned, "last": None}}))).json()
+    assert a["updates"] == {"ring": 0, "hold": ["9.1.0+held"]}
+    row = await _instance(session, inst.id)
+    assert json.loads(row.autoupdate_json) == {"planned": planned, "last": None}
+    for rid in ("9.1.0+held", "9.0.0+over"):
+        await session.delete(await session.get(Release, rid))
+    await session.commit()
+    report.invalidate_config()

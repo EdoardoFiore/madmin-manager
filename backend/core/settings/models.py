@@ -84,6 +84,11 @@ class SystemSettings(SQLModel, table=True):
     autoupdate_tz: str = Field(default="Europe/Rome", max_length=60)
     autoupdate_randomize: int = Field(default=30)
 
+    # Automatic MADMIN security updates (protocol "Automatic updates"): the
+    # instances are spread over this many rings, one night apart; ring 0 is
+    # the instances labelled canary
+    update_rings: int = Field(default=4)
+
     updated_at: Optional[str] = Field(default=None)
 
 
@@ -127,6 +132,15 @@ class SystemSettingsUpdate(SQLModel):
     autoupdate_time: Optional[str] = None
     autoupdate_tz: Optional[str] = None
     autoupdate_randomize: Optional[int] = None
+    update_rings: Optional[int] = None
+
+    @field_validator("update_rings")
+    @classmethod
+    def _rings(cls, v):
+        from manager.agents.protocol import UPDATE_RINGS_MAX
+        if v is not None and not 1 <= v <= UPDATE_RINGS_MAX:
+            raise ValueError(f"Turni: 1-{UPDATE_RINGS_MAX}")
+        return v
 
     @field_validator("autoupdate_time")
     @classmethod

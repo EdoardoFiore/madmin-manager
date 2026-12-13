@@ -35,6 +35,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from fastapi import APIRouter, Depends, Request, WebSocket
 from fastapi.responses import JSONResponse
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.websockets import WebSocketDisconnect
 
@@ -66,6 +67,7 @@ _MAX_PROGRESS = 50
 _CONFIG_TTL = 30
 
 _config_cache: tuple = (0.0, {})
+_rollout_cache: tuple = (0.0, None)
 
 
 def _refuse(status: int, code: str, detail: str = "", headers: Optional[dict] = None) -> JSONResponse:
@@ -91,8 +93,58 @@ async def _config(session) -> dict:
 
 
 def invalidate_config() -> None:
-    global _config_cache
+    global _config_cache, _rollout_cache
     _config_cache = (0.0, {})
+    _rollout_cache = (0.0, None)
+
+
+async def _rollout(session) -> dict:
+    """{rings, hold}: the settings' rings and the releases on hold
+    ("Sospendi diffusione"), read at most every _CONFIG_TTL seconds."""
+    global _rollout_cache
+    at, cached = _rollout_cache
+    if time.monotonic() - at < _CONFIG_TTL and cached is not None:
+        return cached
+    from core.settings.router import get_system_settings
+    from manager.models import Release
+    rings = (await get_system_settings(session)).update_rings
+    now = datetime.utcnow()
+    hold = (await session.execute(select(Release.id).where(Release.hold_until > now))).scalars().all()
+    cached = {"rings": rings, "hold": sorted(hold)[:protocol.INDEX_RELEASES_MAX]}
+    _rollout_cache = (time.monotonic(), cached)
+    return cached
+
+
+_AUTO_PLANNED = ("release_id", "reason", "at")
+_AUTO_LAST = ("release_id", "reason", "at", "result")
+
+
+def _autoupdate(raw) -> Optional[dict]:
+    """report.state.autoupdate, only the documented fields, short strings."""
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    for key, fields in (("planned", _AUTO_PLANNED), ("last", _AUTO_LAST)):
+        v = raw.get(key)
+        out[key] = {f: (v.get(f) if isinstance(v.get(f), int) and not isinstance(v.get(f), bool)
+                        else str(v.get(f, ""))[:80]) for f in fields} if isinstance(v, dict) else None
+    return out
+
+
+def is_canary(instance) -> bool:
+    """The label canary (any value but empty, 0, false, no): ring 0."""
+    try:
+        labels = json.loads(instance.labels_json or "{}")
+    except ValueError:
+        return False
+    value = labels.get("canary") if isinstance(labels, dict) else None
+    return value is not None and str(value).strip().lower() not in ("", "0", "false", "no")
+
+
+async def updates_for(session, instance) -> dict:
+    """answer.updates: the instance's ring and the releases on hold."""
+    r = await _rollout(session)
+    return {"ring": protocol.update_ring(instance.id, r["rings"], is_canary(instance)), "hold": r["hold"]}
 
 
 def _capabilities(raw) -> dict:
@@ -343,6 +395,11 @@ async def report(request: Request, session: AsyncSession = Depends(get_session))
             consent_json = json.dumps(_consent(support), sort_keys=True)
             if consent_json != instance.support_consent_json:
                 instance.support_consent_json = consent_json
+        auto = _autoupdate(state.get("autoupdate"))
+        if auto is not None:
+            auto_json = json.dumps(auto, sort_keys=True)
+            if auto_json != instance.autoupdate_json:
+                instance.autoupdate_json = auto_json
         if update is not None:
             update_json = json.dumps(update)[:8000]
             if update_json != instance.update_json:
@@ -393,6 +450,7 @@ async def report(request: Request, session: AsyncSession = Depends(get_session))
         want.pop(protocol.WANT_STATS_DETAIL, None)   # not shared
     if want:
         answer["want"] = want
+    answer["updates"] = await updates_for(session, instance)
     if not presence:
         if st.session is None and _session_wanted(instance.id, now):
             answer["open_session"] = True
