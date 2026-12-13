@@ -43,7 +43,8 @@ def _json(raw: str, default):
 
 def support_out(i: Instance) -> dict:
     """What the customer allows (its last report) and the open request:
-    allowed.<kind> = "standing", the consent's end (epoch) or None."""
+    allowed.<kind> = "standing", the consent's end (epoch) or None; reason =
+    why, as the consent in force says (the operator need not repeat it)."""
     consent = _json(i.support_consent_json, {})
     if not isinstance(consent, dict):
         consent = {}
@@ -52,7 +53,17 @@ def support_out(i: Instance) -> dict:
         until = protocol.support_allowance(consent, kind)
         allowed[kind] = None if until is None else ("standing" if until == float("inf") else int(until))
     known = registry.known(i.id)
-    return {"allowed": allowed, "request": known.support_request if known else None}
+    reason = consent_reason(consent)
+    return {"allowed": allowed, "request": known.support_request if known else None, "reason": reason}
+
+
+def consent_reason(consent: dict) -> str:
+    """The reason of the consent in force ("" without one, or when it ended)."""
+    c = consent.get("consent") if isinstance(consent, dict) else None
+    if not isinstance(c, dict) or not isinstance(c.get("until"), int) or c["until"] <= time.time():
+        return ""
+    reason = c.get("reason")
+    return reason.strip()[:protocol.SUPPORT_REASON_MAX] if isinstance(reason, str) else ""
 
 
 def instance_out(i: Instance, detail: bool = False) -> dict:

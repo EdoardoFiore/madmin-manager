@@ -187,15 +187,17 @@ def _bundle_needed(trusted) -> Optional[str]:
 
 def _consent(support: dict) -> dict:
     """What state.support says the customer allows, kept on the instance row
-    (support/service.allowed_minutes): {consent: {ui, ssh, until} | None,
-    standing: {ui, ssh}}."""
+    (support/service.allowed_minutes): {consent: {ui, ssh, until, reason} |
+    None, standing: {ui, ssh}}."""
     out = {"consent": None, "standing": {"ui": False, "ssh": False}}
     consent = support.get("consent")
     if isinstance(consent, dict):
         until = consent.get("until")
         if isinstance(until, (int, float)) and not isinstance(until, bool):
+            reason = consent.get("reason")
             out["consent"] = {"ui": consent.get("ui") is True, "ssh": consent.get("ssh") is True,
-                              "until": int(until)}
+                              "until": int(until),
+                              "reason": reason[:protocol.SUPPORT_REASON_MAX] if isinstance(reason, str) else ""}
     standing = support.get("standing")
     if isinstance(standing, dict):
         out["standing"] = {"ui": standing.get("ui") is True, "ssh": standing.get("ssh") is True}

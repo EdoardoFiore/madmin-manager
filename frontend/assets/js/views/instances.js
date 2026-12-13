@@ -931,7 +931,8 @@ async function support(el, i) {
     const online = i.status === 'active' && i.online;
     const open = requests.find(r => r.status === 'open');
     const state = `<div class="mb-2"><span class="text-muted me-1">Consenso del cliente:</span>
-        ${consentBadge({ support: { allowed } }, { empty: '<span class="badge bg-secondary-lt">non concesso</span>' })}</div>`;
+        ${consentBadge({ support: { allowed } }, { empty: '<span class="badge bg-secondary-lt">non concesso</span>' })}
+        ${i.support?.reason ? `<div class="small text-muted mt-1">Motivo indicato con il consenso: ${escapeHtml(i.support.reason)}</div>` : ''}</div>`;
     if (!checkPermission('manager.manage')) {
         el.innerHTML = `<div class="card-body border-bottom">${state}</div>${sessionTable(rows)}${requestTable(requests)}`;
         return;
@@ -1321,6 +1322,17 @@ function minutesField(def = 60) {
 
 const reasonField = field('reason', 'Motivo', { required: true, minlength: 3, maxlength: 500, col: 'col-md-8',
     example: 'Ticket #1234, richiesta del cliente', hint: 'resta nell\'audit del manager e dell\'istanza' });
+/**
+ * The reason of a support opening: the customer's (or the request's) when
+ * the consent carries one, so the operator need not write it again; required
+ * otherwise ("sempre consentita" has none).
+ */
+function supportReasonField(i) {
+    const given = i?.support?.reason || '';
+    if (!given) return reasonField;
+    return field('reason', 'Motivo', { maxlength: 500, col: 'col-md-8', value: given,
+        hint: 'dal consenso del cliente; modificalo solo se serve' });
+}
 const ipField = field('allowed_ip', 'IP ammesso sulla porta di supporto', { maxlength: 45, mono: true, col: 'col-md-6',
     pattern: '^[0-9a-fA-F:.]+$', format: 'un indirizzo IPv4 o IPv6', example: '203.0.113.10',
     hint: 'vuoto = il tuo IP attuale' });
@@ -1826,7 +1838,7 @@ registerActions({
             ${notice('info', '', [
                 ['ti-user-shield', 'Crea sull\'istanza un superuser temporaneo che scade con la sessione.'],
                 ['ti-link', 'Ricevi un link di accesso monouso; la porta di supporto ammette solo l\'IP indicato.']])}
-            <div class="row g-2">${minutesField()}${reasonField}${ipField}${totpField}</div>`, async (form) => {
+            <div class="row g-2">${minutesField()}${supportReasonField(current)}${ipField}${totpField}</div>`, async (form) => {
             const d = formData(form);
             const res = await apiPost(`/instances/${current.id}/support/ui`, {
                 minutes: Number(d.minutes), reason: d.reason, allowed_ip: d.allowed_ip || null, totp: d.totp });
@@ -1855,7 +1867,7 @@ registerActions({
                 scade il ${escapeHtml(fmtDate(s.expires_at))} — <span class="text-muted">${escapeHtml(s.reason)}</span>`]),
             ['ti-plug-off', 'L\'istanza ammette un solo accesso SSH: chi è collegato viene disconnesso.']])
             : notice('info', '', [['ti-certificate', 'Il manager firma un certificato per la chiave scelta, valido solo per la durata indicata e solo attraverso il tunnel.']]);
-        formModal('Accesso SSH root temporaneo', `${warning}<div class="row g-2">${minutesField()}${reasonField}${ipField}${totpField}
+        formModal('Accesso SSH root temporaneo', `${warning}<div class="row g-2">${minutesField()}${supportReasonField(current)}${ipField}${totpField}
             ${field('key_id', 'Chiave SSH', { type: 'select', required: true, col: 'col-12',
                 options: keys.map(k => [k.id, `${k.name} — ${k.fingerprint}`]),
                 hint: 'solo le tue chiavi approvate (Supporto → Le mie chiavi SSH)' })}</div>`,

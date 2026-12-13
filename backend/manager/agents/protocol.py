@@ -158,8 +158,11 @@ SUPPORT_MINUTES_MAX = 1440
 # report.state.support:
 #   ui        [usernames]: support accounts open on the instance
 #   ssh       {open, expires_at}: the SSH grant
-#   consent   {ui, ssh, until, request_id?} or null: what the customer allowed,
-#             until (unix time, at most SUPPORT_CONSENT_HOURS_MAX ahead)
+#   consent   {ui, ssh, until, request_id?, reason?} or null: what the customer
+#             allowed, until (unix time, at most SUPPORT_CONSENT_HOURS_MAX
+#             ahead); reason (at most SUPPORT_REASON_MAX): why, as the customer
+#             wrote it or the request it answers said; the operator opening
+#             access under it need not give one again
 #   standing  {ui, ssh}: allowed until the customer changes it ("sempre consentita")
 #   rejected  [request ids]: the last SUPPORT_REJECTED_KEEP requests refused
 #
@@ -175,6 +178,7 @@ SUPPORT_KINDS = ("ui", "ssh")
 SUPPORT_CONSENT_HOURS_MAX = 24
 SUPPORT_REQUEST_TTL = 3600
 SUPPORT_REJECTED_KEEP = 20
+SUPPORT_REASON_MAX = 500
 
 # --- Errors: {"ok": false, "error": {"code", "message"}} ---
 # The manager acts on the code only; the message is for the operator.

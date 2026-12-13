@@ -19,7 +19,7 @@ from core.http import get_client_ip
 from manager.agents import protocol
 from manager.agents.dispatcher import check_capability
 from manager.agents.registry import registry
-from manager.instances.router import get_instance_or_404
+from manager.instances.router import consent_reason, get_instance_or_404
 from manager.models import Instance, SupportRequest, SupportSession
 from . import service
 
@@ -34,7 +34,8 @@ def session_out(row: SupportSession, instance_name: str = "") -> dict:
 
 class _OpenBase(BaseModel):
     minutes: int = Field(default=60, ge=protocol.SUPPORT_MINUTES_MIN, le=protocol.SUPPORT_MINUTES_MAX)
-    reason: str = Field(min_length=3, max_length=500)
+    # Default: the reason of the customer's consent (the request it answered)
+    reason: str = Field(default="", max_length=500)
     # A fresh TOTP code at every opening (step-up, ROADMAP 10.4)
     totp: str = Field(default="", max_length=12)
     # IP allowed on the support port; default: the address of this request
@@ -58,6 +59,14 @@ class SshOpen(_OpenBase):
     # The instance has one SSH grant: an open SSH session is closed and
     # replaced only when asked (the UI warns first); otherwise 409
     replace: bool = False
+
+
+def _reason(body: "_OpenBase", instance: Instance) -> str:
+    """The operator's reason, else the consent's: once is enough."""
+    reason = body.reason.strip() or consent_reason(service.consent_of(instance))
+    if len(reason) < 3:
+        raise HTTPException(422, "Indicare il motivo: il consenso del cliente non ne riporta uno")
+    return reason
 
 
 async def _active_instance(session, instance_id: str, user: User) -> Instance:
@@ -105,11 +114,12 @@ async def open_ui(instance_id: str, body: UiOpen, request: Request,
     instance = await _active_instance(session, instance_id, user)
     check_capability(instance.id, protocol.CMD_SUPPORT_UI_OPEN, 2)
     service.allowed_minutes(instance, "ui", body.minutes)    # before the 2FA code is spent
+    reason = _reason(body, instance)
     await service.check_limit(session, user.username)
     await require_step_up(session, user, body.totp)
     await session.commit()
     res = await service.open_ui(session, instance, user.username, body.minutes,
-                                body.allowed_ip or get_client_ip(request), body.reason)
+                                body.allowed_ip or get_client_ip(request), reason)
     return {"session": session_out(res["session"], instance.name), "url": res["url"],
             "ticket_ttl": res["ticket_ttl"]}
 
@@ -121,12 +131,13 @@ async def open_ssh(instance_id: str, body: SshOpen, request: Request,
     instance = await _active_instance(session, instance_id, user)
     check_capability(instance.id, protocol.CMD_SUPPORT_SSH_GRANT, 2)
     service.allowed_minutes(instance, "ssh", body.minutes)
+    reason = _reason(body, instance)
     key = await service.approved_key(session, user, body.key_id)
     await service.check_limit(session, user.username, replacing_on=instance.id if body.replace else None)
     await require_step_up(session, user, body.totp)
     await session.commit()
     res = await service.open_ssh(session, instance, user.username, body.minutes,
-                                 body.allowed_ip or get_client_ip(request), body.reason, key,
+                                 body.allowed_ip or get_client_ip(request), reason, key,
                                  replace=body.replace)
     return {"session": session_out(res["session"], instance.name),
             "certificate": res["certificate"], "command": res["command"]}

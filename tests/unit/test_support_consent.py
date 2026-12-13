@@ -10,7 +10,7 @@ from fastapi import HTTPException
 from manager.agents import protocol
 from manager.agents.registry import registry
 from manager.agents.report import _consent
-from manager.instances.router import support_out
+from manager.instances.router import consent_reason, support_out
 from manager.models import Instance
 from manager.support.service import allowed_minutes
 
@@ -24,9 +24,17 @@ def _instance(consent: dict) -> Instance:
 def test_consent_kept_from_the_state():
     until = int(time.time()) + 3600
     out = _consent({"ui": [], "ssh": {"open": False},
-                    "consent": {"ui": True, "ssh": False, "until": until, "request_id": "r", "by": "admin"},
+                    "consent": {"ui": True, "ssh": False, "until": until, "request_id": "r", "by": "admin",
+                                "reason": "VPN giù"},
                     "standing": {"ui": False, "ssh": True}, "rejected": ["x"]})
-    assert out == {"consent": {"ui": True, "ssh": False, "until": until}, "standing": {"ui": False, "ssh": True}}
+    assert out == {"consent": {"ui": True, "ssh": False, "until": until, "reason": "VPN giù"},
+                   "standing": {"ui": False, "ssh": True}}
+
+
+def test_consent_reason_bounded():
+    out = _consent({"consent": {"ui": True, "until": 10, "reason": "x" * 900}})
+    assert len(out["consent"]["reason"]) == protocol.SUPPORT_REASON_MAX
+    assert _consent({"consent": {"ui": True, "until": 10, "reason": 42}})["consent"]["reason"] == ""
 
 
 @pytest.mark.parametrize("consent", [None, "yes", {"ui": True, "until": "soon"}, {"ui": True, "until": True}, {"ui": True}])
@@ -36,7 +44,8 @@ def test_malformed_consent_is_none(consent):
 
 def test_only_true_counts():
     out = _consent({"consent": {"ui": 1, "ssh": "true", "until": 10}, "standing": {"ui": "yes", "ssh": 1}})
-    assert out == {"consent": {"ui": False, "ssh": False, "until": 10}, "standing": {"ui": False, "ssh": False}}
+    assert out == {"consent": {"ui": False, "ssh": False, "until": 10, "reason": ""},
+                   "standing": {"ui": False, "ssh": False}}
 
 
 def test_missing_sections():
@@ -98,10 +107,35 @@ def test_support_out():
     until = int(time.time()) + 3600
     inst = _instance({"consent": {"ui": True, "ssh": False, "until": until}, "standing": {"ui": False, "ssh": True}})
     registry.forget(inst.id)
-    assert support_out(inst) == {"allowed": {"ui": until, "ssh": "standing"}, "request": None}
+    assert support_out(inst) == {"allowed": {"ui": until, "ssh": "standing"}, "request": None, "reason": ""}
     registry.state(inst.id).support_request = {"id": "r1", "kinds": ["ui"]}
     try:
         assert support_out(inst)["request"]["id"] == "r1"
     finally:
         registry.forget(inst.id)
     assert support_out(_instance({}))["allowed"] == {"ui": None, "ssh": None}
+
+
+# --- the reason: given once, with the consent ---
+
+def test_consent_reason():
+    until = int(time.time()) + 3600
+    assert consent_reason({"consent": {"ui": True, "until": until, "reason": " VPN giù "}}) == "VPN giù"
+    assert consent_reason({"consent": {"ui": True, "until": int(time.time()) - 1, "reason": "old"}}) == ""
+    assert consent_reason({"consent": None, "standing": {"ui": True}}) == ""
+    assert consent_reason({}) == "" and consent_reason("bad") == ""
+    inst = _instance({"consent": {"ui": True, "ssh": False, "until": until, "reason": "VPN giù"}})
+    assert support_out(inst)["reason"] == "VPN giù"
+
+
+def test_open_reason_defaults_to_the_consent():
+    from manager.support.router import UiOpen, _reason
+    until = int(time.time()) + 3600
+    with_reason = _instance({"consent": {"ui": True, "ssh": False, "until": until, "reason": "VPN giù"}})
+    without = _instance({"consent": None, "standing": {"ui": True, "ssh": False}})
+    assert _reason(UiOpen(minutes=30), with_reason) == "VPN giù"
+    assert _reason(UiOpen(minutes=30, reason="Ticket 12"), with_reason) == "Ticket 12"
+    assert _reason(UiOpen(minutes=30, reason="Ticket 12"), without) == "Ticket 12"
+    with pytest.raises(HTTPException) as e:
+        _reason(UiOpen(minutes=30), without)
+    assert e.value.status_code == 422

@@ -247,16 +247,22 @@ def test_support_request_rejected_then_allowed(admin, agent):
     _, req2 = api("POST", path, admin, {"kinds": ["ui", "ssh"], "reason": "e2e again"}, expect=201)
     assert agent.report()[1]["support_request"]["id"] == req2["id"]
     until = int(time.time()) + 3600
-    agent.support["consent"] = {"ui": True, "ssh": False, "until": until, "request_id": req2["id"]}
+    agent.support["consent"] = {"ui": True, "ssh": False, "until": until, "request_id": req2["id"],
+                                "reason": "e2e again"}
     agent.report()
     assert _requests(admin, agent)[req2["id"]]["status"] == "allowed"
-    allowed = _instance(admin, agent)["support"]["allowed"]
-    assert allowed == {"ui": until, "ssh": None}
+    support = _instance(admin, agent)["support"]
+    assert support["allowed"] == {"ui": until, "ssh": None} and support["reason"] == "e2e again"
 
-    # standing: always allowed
+    # standing: always allowed, but no reason: the operator gives one
     agent.support["standing"] = {"ui": False, "ssh": True}
     agent.report()
     assert _instance(admin, agent)["support"]["allowed"]["ssh"] == "standing"
+    agent.support.update(consent=None, standing={"ui": True, "ssh": True})
+    agent.report()
+    status, out = api("POST", f"/api/instances/{agent.instance_id}/support/ui", admin,
+                      {"minutes": 30, "totp": "000000"})
+    assert status == 422 and "motivo" in str(out), out      # before the 2FA code
 
     # withdrawn
     agent.support.update(consent=None, standing={"ui": False, "ssh": False})
