@@ -67,7 +67,8 @@ RESULTS_BUDGET = 1024 * 1024
 #   stats_history          every STATS_HISTORY_INTERVAL: the last 24 hours, at most
 #                          STATS_HISTORY_POINTS points
 #   stats_detail           when wanted: the last `hours`, a point a minute (at most 240)
-#   state                  {support, licenses, commands {running}, ca, update, kernel};
+#   state                  {support, licenses, commands {running}, ca, update, kernel,
+#                          autoupdate (see "Automatic updates")};
 #                          support: see "Support access" below
 #   results                [{id, result}]: finished commands, until acknowledged
 #   progress               [{id, progress}]: the last progress of running commands
@@ -79,6 +80,7 @@ RESULTS_BUDGET = 1024 * 1024
 #   want                   {capabilities?: true, facts?: true, stats_detail?: {hours}}
 #   open_session           true: open WSS /agent/session now
 #   update_confirm?, kernel_confirm?, ca_bundle?
+#   updates?               {ring, hold}: see "Automatic updates"
 #   support_request?       {id, operator, reason, kinds, expires_at}: an operator asks
 #                          for support access (see "Support access")
 #
@@ -502,3 +504,53 @@ def index_entry(index: Dict[str, Any], release_id: str) -> Optional[Dict[str, An
 
 def index_expired(index: Dict[str, Any], now: Optional[float] = None) -> bool:
     return iso_time(index["expires"]) <= (time.time() if now is None else now)
+
+
+# --- Automatic updates (security, end of support) ---
+#
+# An instance with a repository (managed, presence, disconnected) installs by
+# itself, from the repository's signed index and never anything it does not
+# list:
+#   security   the newest release newer than its own with security != none
+#              (stable, or candidate where /etc/madmin/channel says so), in
+#              the first night window on or after published_at + ring days
+#   eol        once its own release is past supported_until + EOL_GRACE_DAYS:
+#              the newest release newer than its own, in the next window; the
+#              customer may postpone it once by EOL_POSTPONE_DAYS
+# The night window is the instance's apt-daily-upgrade time, minutes spread
+# per instance. The answer to a report may carry
+#   updates    {ring, hold: [release_id]}: ring 0 (canaries) to
+#              UPDATE_RINGS_MAX - 1; hold = releases not to install
+#              automatically for now, honoured until UPDATE_HOLD_MAX_DAYS
+#              after their published_at, never longer
+# Without it (disconnected, or an older manager) ring = update_ring(id).
+# The report's state.autoupdate says what is planned and what happened last:
+#   {planned: {release_id, reason, at} | null, last: {release_id, reason, at, result} | null}
+
+UPDATE_RINGS_DEFAULT = 4
+UPDATE_RINGS_MAX = 8
+UPDATE_HOLD_MAX_DAYS = 7
+EOL_WARN_DAYS = 30
+EOL_GRACE_DAYS = 14
+EOL_POSTPONE_DAYS = 14
+AUTOUPDATE_REASONS = ("security", "eol")
+
+
+def update_ring(instance_id: str, rings: int = UPDATE_RINGS_DEFAULT, canary: bool = False) -> int:
+    """Ring of an instance: 0 for canaries, the others spread over 1..rings-1."""
+    rings = max(1, min(UPDATE_RINGS_MAX, int(rings)))
+    if canary or rings == 1:
+        return 0
+    return 1 + int(hashlib.sha256(instance_id.encode()).hexdigest()[:8], 16) % (rings - 1)
+
+
+def parse_updates(raw: Any) -> Optional[Dict[str, Any]]:
+    """The answer's updates: {ring, hold}, or None when missing or wrong."""
+    if not isinstance(raw, dict):
+        return None
+    ring = raw.get("ring")
+    if not isinstance(ring, int) or isinstance(ring, bool) or not 0 <= ring < UPDATE_RINGS_MAX:
+        return None
+    hold = raw.get("hold") if isinstance(raw.get("hold"), list) else []
+    return {"ring": ring, "hold": [h for h in hold[:INDEX_RELEASES_MAX]
+                                   if isinstance(h, str) and _RELEASE_ID_RE.match(h)]}
