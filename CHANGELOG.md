@@ -8,6 +8,19 @@ All notable changes to MADMIN Manager. Versions follow [Semantic Versioning](htt
 
 Every block of work that is pushed bumps the version (`MANAGER_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. The manager is updated by rerunning `setup-manager.sh` from a checkout of the version (schema steps run at startup). The wire protocol has its own versioning (`docs/PROTOCOL.md`), the MADMIN instances theirs (MADMIN `CHANGELOG.md`).
 
+## [1.18.0] - 2026-12-13
+
+Simpler release publishing. Pairs with MADMIN 2.48.0 (`sign-release.sh --index`).
+
+### Added
+- **Carica release** takes the `.release` together with `index.json` and `index.json.sig` (signed in one step by `sign-release.sh --index` from the draft the same window offers): one upload, the release listed at once. Without the index, a warning when an index exists (the release would not be installable).
+- **Promuovi a stable** and **Ritira** with an index: the draft comes already changed (`GET /api/releases/index/draft?promote=<id>` / `?withdraw=<id>`), signed by `sign-index.sh`, uploaded in the same window. Releases outside the index or withdrawn are marked in the list.
+- E-mail to the superusers 30, 14, 7, 3 and 1 day before the signed index expires, and every day after (daily check with the certificates).
+- README: how a release is published, with the link to MADMIN `docs/PUBBLICARE-RELEASE.md`.
+
+### Changed
+- Once there is an index, it decides the channel of a release: an upload copies it to the release list, and changing the channel from the list is refused (409).
+
 ## [1.17.0] - 2026-12-13
 
 Signed release index. Pairs with MADMIN 2.47.0 (older instances ignore the index).

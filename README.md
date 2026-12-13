@@ -139,6 +139,18 @@ setup-madmin.sh ... --manager-token-file /percorso/token.txt
 
 **Senza token.** Installare l'istanza con `--manager-url https://manager.example.com:8443 [--manager-ca-sha256 <fingerprint>]`. La richiesta compare in **Enrollment → In attesa** e un operatore la approva.
 
+## Pubblicare una release di MADMIN
+
+Il manager custodisce e distribuisce le release di MADMIN, ma non firma niente: release e indice delle release si firmano su una macchina offline con le chiavi di release, e le istanze li verificano con le proprie. Tutti i passi, dalla creazione delle chiavi al rollout: [PUBBLICARE-RELEASE.md](https://github.com/EdoardoFiore/madmin/blob/feat/madmin-2/docs/PUBBLICARE-RELEASE.md) nel repository di MADMIN. In breve, per ogni release:
+
+1. build (`build-release.sh`) sulla macchina di build;
+2. **Release → Carica release → Scarica la bozza dell'indice**;
+3. sulla macchina offline `sign-release.sh --index index.draft.json <release>.unsigned.tar <chiave>` (una passphrase);
+4. **Carica release** con i tre file (`.release`, `index.json`, `index.json.sig`);
+5. prova su un'istanza di test, poi **Promuovi a stable** (bozza, `sign-index.sh`, carica) e **Rollout**.
+
+L'indice scade dopo 120 giorni: il manager avvisa per email i superuser 30, 14, 7, 3 e 1 giorno prima.
+
 ## Comandi utili
 
 ```bash

@@ -1,6 +1,6 @@
 # Operations
 
-How to run a MADMIN Manager and its instances day to day. The wire protocol is in `PROTOCOL.md`, the plan in `ROADMAP.md`, how a release is built in the MADMIN repository (`docs/RELEASING.md`).
+How to run a MADMIN Manager and its instances day to day. The wire protocol is in `PROTOCOL.md`, the plan in `ROADMAP.md`, how a release is built, signed and published in the MADMIN repository (`docs/PUBBLICARE-RELEASE.md`, step by step; `docs/RELEASING.md`, reference).
 
 ## 1. Manager
 
