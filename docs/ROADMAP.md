@@ -560,7 +560,7 @@ Decided 2026-12-12, after security doubts about the always-open control socket. 
 - [x] 6.2 Test on the test server (2026-12-12, manager 1.14.0 ↔ MADMIN 2.44.2 on 103, 45/45): no consent → 409; request → banner, refused / allowed; UI and SSH under consent; withdrawal closes the tunnels; standing; local restore from MADMIN and the CLI. Found there: the support account's expiry stored without its time zone (MADMIN 2.44.2).
 - [x] 6.2 follow-up: the reason travels with the consent (`state.support.consent.reason`), the operator does not repeat it; MADMIN shows the manager in Settings (card) and its backups in the Backup card (Manager 1.15.0, MADMIN 2.45.0).
 - [x] 6.3 Manager: `report.mode` (presence: facts cut to `PRESENCE_FACTS`, only licenses and relocation, `presence_interval`, managed data dropped on entry), `/agent/unenroll {keep_repo, csr}` (status `disconnected`, certificate of scope `repo` refused under `/agent/`), licenses deactivated when an instance leaves, schedulers and rollouts managed only, migration 0013. MADMIN: mode in `policy.json`, presence report, commands filtered, disconnect (keep the repository or isolate, refused with an active license), card in Settings.
-- [ ] 6.3 Test on the test server.
+- [x] 6.3 Test on the test server (2026-12-13, manager 1.16.1 ↔ MADMIN 2.46.1 on 103, 26/26): presence (data dropped, 409 on backup and support, license revoke delivered), leaving refused with a license, back to managed, disconnect keeping the repository, re-enrollment dropping it. Found there: a license install still queued when the instance left was delivered after it enrolled again (1.16.1).
 - [ ] 6.4
 
 ## 11. Compatibility policy (from Phase 2 on)
