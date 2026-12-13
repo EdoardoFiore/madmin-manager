@@ -84,9 +84,9 @@ async def test_upload_serial_and_draft(session):
     assert by_id[rel.id]["security"] == "high" and by_id[rel.id]["channel"] == "stable"
     assert by_id[rel2.id]["file_size"] == len(b"release two") and by_id[rel2.id]["channel"] == "candidate"
     protocol.parse_index(json.dumps(draft).encode())
-    # promotion and withdrawal of a listed release; an unlisted one first needs its index
+    # promotion and withdrawal of a stored release; one the manager does not hold is refused
     with pytest.raises(release_index.IndexRefused, match="caricarla prima"):
-        await release_index.draft(session, promote=rel2.id)
+        await release_index.draft(session, promote="9.9.9+nope")
     _, raw = await upload(session, *by_id.values())
     promoted = await release_index.draft(session, promote=rel2.id)
     assert next(e for e in promoted["releases"] if e["release_id"] == rel2.id)["channel"] == "stable"
