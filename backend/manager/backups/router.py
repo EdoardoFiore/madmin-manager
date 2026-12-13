@@ -55,7 +55,7 @@ async def run_backup(instance_id: str, session: AsyncSession = Depends(get_sessi
     instance = await get_instance_or_404(session, instance_id, user)
     if instance.status != "active":
         raise HTTPException(409, "Istanza non attiva")
-    check_capability(instance.id, protocol.CMD_BACKUP_RUN)
+    check_capability(instance, protocol.CMD_BACKUP_RUN)
     cmd = await queue_command(session, instance.id, protocol.CMD_BACKUP_RUN, {},
                               operator=user.username, ttl=timedelta(hours=1))
     return {"command_id": cmd.id, "status": cmd.status}

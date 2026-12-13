@@ -62,3 +62,19 @@ async def test_revoked_instance(session):
         session.add(inst)
         await session.commit()
         assert await authenticate(session, _request(cert_headers(pem)), allow_suspended=True) is None
+
+
+async def test_repo_certificate_only_for_the_repository(session):
+    inst, pem, row = await enrolled(session)
+    row.scope = "repo"
+    session.add(row)
+    await session.commit()
+    # Not on /agent/, whatever the status
+    assert await authenticate(session, _request(cert_headers(pem)), allow_suspended=True) is None
+    # The repository: only once the instance has left keeping it
+    assert await authenticate(session, _request(cert_headers(pem)), scopes=("repo",)) is None
+    inst.status = "disconnected"
+    session.add(inst)
+    await session.commit()
+    assert await authenticate(session, _request(cert_headers(pem)), scopes=("repo",)) is not None
+    assert await authenticate(session, _request(cert_headers(pem))) is None

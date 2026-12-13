@@ -9,7 +9,7 @@ import { escapeHtml, showToast, confirmDialog, loadingSpinner, formatBytes,
 import { checkPermission, setPageActions, refreshBadges, getUser } from '../app.js';
 import { fmtDate, relTime, onlineBadge, commandStatusBadge, formModal, secretModal, copyBlock, enrollTokenHelp,
          formData, groupOptions, groupPath, labelBadges, labelsToText, textToLabels,
-         cmpVersion, meter, STATUS_LABELS, field, formSection, notice, typedConfirm, confirmAction,
+         cmpVersion, meter, STATUS_LABELS, isPresence, modeBadge, field, formSection, notice, typedConfirm, confirmAction,
          fieldError, otpField, consentBadge, SUPPORT_KIND_LABELS } from './manager-common.js';
 import { severityBadge, advisoryLink, statusBadge, statusCell } from './vulnerabilities.js';
 
@@ -22,6 +22,8 @@ const TABS = [
     ['support', 'Supporto', 'manager.view'],
     ['commands', 'Comandi', 'scope.view'],
 ];
+// What a presence-only instance still has: the rest is not shared
+const PRESENCE_TABS = new Set(['overview', 'addresses', 'licenses', 'commands']);
 
 let groups = [];
 let current = null;   // instance shown in the detail
@@ -51,7 +53,9 @@ const STATUS_FILTERS = [
     ['offline', 'Offline', i => i.status === 'active' && !i.online],
     ['suspended', 'Sospese', i => i.status === 'suspended'],
     ['revoked', 'Revocate', i => i.status === 'revoked'],
+    ['presence', 'Solo presenza', i => isPresence(i)],
     ['decommissioned', 'Dismesse', i => i.status === 'decommissioned'],
+    ['disconnected', 'Scollegate', i => i.status === 'disconnected'],
     ['', 'Tutti gli stati', () => true],
 ];
 
@@ -147,6 +151,7 @@ function renderTree() {
     const leaf = (i, depth) => {
         const title = [i.status === 'active' ? (i.online ? 'Online' : `Offline, ultimo contatto ${relTime(i.last_seen_at)}`)
                                              : (STATUS_LABELS[i.status] || i.status),
+                       isPresence(i) && 'solo presenza',
                        i.last_ip, i.madmin_version && `MADMIN ${i.madmin_version}`].filter(Boolean).join(' · ');
         return `<a class="tree-node ${i.status !== 'active' ? 'inactive' : ''} ${selected.kind === 'instance' && selected.id === i.id ? 'active' : ''}"
                 href="#instances/${escapeHtml(i.id)}" style="--depth:${depth}" title="${escapeHtml(title)}">
@@ -434,7 +439,7 @@ function renderOverviewTable() {
                     const st = i.stats || {};
                     return `
                     <tr class="cursor-pointer" ${actionAttrs('managerOpenInstance', i.id)}>
-                        <td>${onlineBadge(i)}</td>
+                        <td>${onlineBadge(i)} ${modeBadge(i)}</td>
                         <td><strong>${escapeHtml(i.name)}</strong>
                             ${i.hostname && i.hostname !== i.name ? `<div class="small text-muted">${escapeHtml(i.hostname)}</div>` : ''}
                             ${i.external_ref ? `<div class="small text-muted font-monospace">${escapeHtml(i.external_ref)}</div>` : ''}
@@ -512,13 +517,14 @@ async function renderDetail(container, id, tab) {
     destroyCharts();
     current = await apiGet(`/instances/${encodeURIComponent(id)}`);
     const i = current;
-    const tabs = TABS.filter(([, , perm]) => checkPermission(perm));
+    const presence = isPresence(i);
+    const tabs = TABS.filter(([t, , perm]) => checkPermission(perm) && (!presence || PRESENCE_TABS.has(t)));
     if (!tabs.some(([t]) => t === tab)) tab = 'overview';
 
     const actions = [];
-    if (i.online && checkPermission('scope.manage')) actions.push(`<button class="btn btn-outline-secondary" ${actionAttrs('managerRefresh')}><i class="ti ti-refresh me-1"></i>Aggiorna dati</button>`);
+    if (i.online && !presence && checkPermission('scope.manage')) actions.push(`<button class="btn btn-outline-secondary" ${actionAttrs('managerRefresh')}><i class="ti ti-refresh me-1"></i>Aggiorna dati</button>`);
     if (checkPermission('scope.manage')) actions.push(`<button class="btn btn-outline-primary" ${actionAttrs('managerEdit')}><i class="ti ti-edit me-1"></i>Modifica</button>`);
-    if (checkPermission('manager.manage') && i.status === 'active' && i.layout >= 1) actions.push(`<button class="btn btn-outline-primary" ${actionAttrs('managerUpdate')}><i class="ti ti-package me-1"></i>Aggiorna MADMIN</button>`);
+    if (checkPermission('manager.manage') && i.status === 'active' && !presence && i.layout >= 1) actions.push(`<button class="btn btn-outline-primary" ${actionAttrs('managerUpdate')}><i class="ti ti-package me-1"></i>Aggiorna MADMIN</button>`);
     // Used rarely: in the "…" menu, dangerous ones last and in red
     const more = [];
     const item = (action, icon, label, cls = '') => `<a class="dropdown-item ${cls}" role="button" ${actionAttrs(action)}><i class="ti ${icon} me-2"></i>${label}</a>`;
@@ -535,13 +541,19 @@ async function renderDetail(container, id, tab) {
     container.innerHTML = `
         <div class="mb-3">
             ${breadcrumb(i.group_id)}
-            <h2 class="mb-0">${escapeHtml(i.name)} ${onlineBadge(i)}</h2>
+            <h2 class="mb-0">${escapeHtml(i.name)} ${onlineBadge(i)} ${modeBadge(i)}</h2>
             <div class="text-muted small font-monospace">${escapeHtml(i.id)}</div>
             <div class="mt-1">${labelBadges(i.labels)}</div>
         </div>
         ${i.clone_suspects?.length ? `<div class="alert alert-warning">Stesso machine-id di:
             ${i.clone_suspects.map(c => `<a href="#instances/${escapeHtml(c.id)}">${escapeHtml(c.name)}</a>`).join(', ')}
             — probabile VM clonata: le due istanze vanno registrate separatamente.</div>` : ''}
+        ${presence ? `<div class="alert alert-info">Collegata in <strong>sola presenza</strong>: il cliente condivide solo
+            nome, hostname, versione e indirizzo, con un report ogni 15 minuti. Restano le licenze e il cambio
+            d'indirizzo del manager; niente assistenza, backup, comandi o inventario.</div>` : ''}
+        ${i.status === 'disconnected' ? `<div class="alert alert-secondary">Scollegata ${i.left_at ? `il ${escapeHtml(fmtDate(i.left_at))}` : ''}:
+            il cliente ha tenuto questo manager solo come repository delle release (aggiornamenti di sicurezza).
+            I dati dell'istanza non vengono più aggiornati.</div>` : ''}
         <div class="card">
             <div class="card-header">
                 <ul class="nav nav-tabs card-header-tabs">
@@ -627,7 +639,28 @@ function kv(rows) {
         `<dt class="col-5 col-md-4">${k}</dt><dd class="col-7 col-md-8">${v}</dd>`).join('')}</dl>`;
 }
 
+// Presence-only or gone: only what the customer still shares
+function overviewShort(el, i) {
+    const f = i.facts || {};
+    el.innerHTML = `<div class="card-body"><div class="row g-4">
+        <div class="col-lg-6">${kv([
+            ['Hostname', escapeHtml(f.hostname || i.hostname || '-')],
+            ['Versione MADMIN', escapeHtml(i.madmin_version || '-')],
+            ['Sistema', escapeHtml(f.os || i.os || '-')],
+            ['Gruppo', escapeHtml(groupPath(groups, i.group_id) || 'sito principale')],
+            ['Riferimento esterno', `<span class="font-monospace">${escapeHtml(i.external_ref || '-')}</span>`],
+        ])}</div>
+        <div class="col-lg-6">${kv([
+            ['IP sorgente', escapeHtml(i.last_ip || '-')],
+            ['Ultimo contatto', `${fmtDate(i.last_seen_at)} (${relTime(i.last_seen_at)})`],
+            ['Registrata', fmtDate(i.enrolled_at)],
+            i.left_at ? ['Scollegata', fmtDate(i.left_at)] : ['Certificato fino al', fmtDate(i.certificate_expires_at)],
+            ['Descrizione', escapeHtml(i.description || '-')],
+        ])}</div></div></div>`;
+}
+
 async function overview(el, i) {
+    if (isPresence(i) || i.status === 'disconnected') return overviewShort(el, i);
     const f = i.facts || {};
     const st = i.stats || {};
     const modules = (f.modules || []).map(m => `<tr><td>${escapeHtml(m.id)}</td><td>${escapeHtml(m.version)}</td>

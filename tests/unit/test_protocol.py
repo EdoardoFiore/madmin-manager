@@ -172,3 +172,19 @@ def _constants(prefix):
 @pytest.mark.parametrize("value", _constants("CMD_") + _constants("ERR_") + _constants("WANT_"))
 def test_every_command_error_and_want_is_documented(value):
     assert f"`{value}`" in DOC, f"{value} missing from docs/PROTOCOL.md"
+
+
+def test_link_mode_defaults_to_managed():
+    assert p.report_mode({}) == p.MODE_MANAGED
+    assert p.report_mode({"mode": "everything"}) == p.MODE_MANAGED
+    assert p.report_mode(None) == p.MODE_MANAGED
+    assert p.report_mode({"mode": "presence"}) == p.MODE_PRESENCE
+
+
+def test_presence_facts_are_few():
+    facts = {"hostname": "fw", "version": "2.46.0", "machine_id": "m", "interfaces": [], "packages": {}}
+    assert p.presence_facts(facts) == {"hostname": "fw", "version": "2.46.0"}
+    assert p.presence_facts("x") == {}
+    # Licenses and the link itself, nothing that reads or changes the instance
+    assert set(p.PRESENCE_COMMANDS) == {p.CMD_PING, p.CMD_LICENSE_INSTALL,
+                                        p.CMD_LICENSE_REVOKE, p.CMD_MANAGER_RELOCATE}

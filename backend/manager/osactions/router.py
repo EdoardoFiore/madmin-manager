@@ -37,7 +37,7 @@ async def _target(session, instance_id: str, user: User, name: str) -> Instance:
         raise HTTPException(409, "Istanza non attiva")
     if instance.layout < 1:
         raise HTTPException(409, "Installazione senza updater (layout precedente): reinstallare l'istanza")
-    check_capability(instance.id, name)
+    check_capability(instance, name)
     pending = await os_command_pending(session, instance.id)
     if pending:
         raise HTTPException(409, f"Azione sul sistema già in corso ({pending}): attenderne l'esito")
@@ -88,7 +88,7 @@ async def os_reboot(instance_id: str, body: RebootIn, session: AsyncSession = De
 async def os_reboot_cancel(instance_id: str, session: AsyncSession = Depends(get_session),
                            user: User = Depends(require_permission("manager.manage"))):
     instance = await get_instance_or_404(session, instance_id, user)
-    check_capability(instance.id, protocol.CMD_OS_REBOOT_CANCEL)
+    check_capability(instance, protocol.CMD_OS_REBOOT_CANCEL)
     cmd = await queue_command(session, instance.id, protocol.CMD_OS_REBOOT_CANCEL, {}, operator=user.username,
                               ttl=REBOOT_TTL, timeout=60)
     return {"command_id": cmd.id, "status": cmd.status}

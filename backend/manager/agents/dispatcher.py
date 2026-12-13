@@ -12,6 +12,10 @@ that restart MADMIN), attaches to the job still running (os.upgrade), or
 refuses a command past its exp. Results come in the reports until the
 manager acknowledges them.
 
+A presence-only instance (report.mode) runs only protocol.PRESENCE_COMMANDS:
+the others are refused when queued (check_capability) and, if they were
+queued before the instance changed mode, failed at its next report.
+
 Interactive commands go on the session channel (WSS /agent/session), which
 the instance opens when an answer asks for it:
 - run_command: persistent, the caller waits for the result (support access);
@@ -89,13 +93,28 @@ _HTTP_STATUS = {
 }
 
 
-def check_capability(instance_id: str, name: str, min_version: int = 1) -> None:
+def check_capability(instance, name: str, min_version: int = 1) -> None:
     """409 when the agent does not implement `name`, or implements an older
     version of it (an older MADMIN), as its last report said: better than a
-    command that waits until it expires."""
-    st = registry.known(instance_id)
+    command that waits until it expires. Also when the instance is
+    presence-only and `name` is not a presence command. instance: the row (its
+    stored link mode is checked too) or its id."""
+    if not isinstance(instance, str):
+        check_mode(instance, name)
+        instance = instance.id
+    st = registry.known(instance)
+    if st is not None and st.mode == protocol.MODE_PRESENCE and name not in protocol.PRESENCE_COMMANDS:
+        raise HTTPException(409, "L'istanza è collegata in sola presenza: accetta solo le licenze")
     if st is not None and st.capabilities and not st.supports(name, min_version):
         raise HTTPException(409, f"L'istanza non supporta il comando {name} (aggiornare MADMIN)")
+
+
+def check_mode(instance, name: str) -> None:
+    """The same refusal from the stored link mode (the instance did not report
+    since this manager started)."""
+    if getattr(instance, "link_mode", protocol.MODE_MANAGED) == protocol.MODE_PRESENCE \
+            and name not in protocol.PRESENCE_COMMANDS:
+        raise HTTPException(409, "L'istanza è collegata in sola presenza: accetta solo le licenze")
 
 
 async def load_pending() -> None:
@@ -152,6 +171,14 @@ async def deliver(session, instance_id: str, running: Iterable[str], answered: I
         if cmd.status != "running" and cmd.expires_at <= now:
             continue   # expire_task marks it
         st = registry.known(instance_id)
+        if st is not None and st.mode == protocol.MODE_PRESENCE and cmd.name not in protocol.PRESENCE_COMMANDS:
+            # Queued before the instance went presence-only: it would refuse it
+            cmd.status = "failed"
+            cmd.finished_at = now
+            cmd.error_code = protocol.ERR_PRECONDITION
+            cmd.error = "istanza collegata in sola presenza"
+            session.add(cmd)
+            continue
         if st is not None and st.capabilities and cmd.name not in st.capabilities:
             continue   # stays queued until it expires (an older MADMIN)
         # queued; sent and not received (the answer was lost); running and no

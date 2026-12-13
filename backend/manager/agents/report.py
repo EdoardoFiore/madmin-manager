@@ -15,6 +15,12 @@ something it lacks.
 The session is opened by the instance when an answer asks for it, and closed
 by the manager when nothing needs it any more (support listeners, a request
 waiting, a recent ask).
+
+A presence-only instance (report.mode) sends its version and hostname, its
+licenses and the results of the commands it still runs (licenses): no stats,
+no support, no session. Its next report comes after presence_interval. When an
+instance goes presence-only, what only a managed instance shares is dropped
+(instances.service.forget_managed_data).
 """
 import asyncio
 import hashlib
@@ -37,7 +43,7 @@ from core.database import async_session_maker, get_session
 from core.http import get_client_ip
 
 from manager import pki
-from manager.instances.service import apply_facts, record_addresses
+from manager.instances.service import apply_facts, forget_managed_data, record_addresses
 from . import dispatcher, protocol
 from .auth import authenticate
 from .reconcile import reconcile
@@ -78,6 +84,7 @@ async def _config(session) -> dict:
         "report_interval": s.agent_report_interval,
         "facts_interval": s.agent_facts_interval,
         "backoff_max": s.agent_backoff_max,
+        "presence_interval": protocol.CONFIG_LIMITS["presence_interval"][2],
     }
     _config_cache = (time.monotonic(), cfg)
     return cfg
@@ -242,6 +249,15 @@ async def report(request: Request, session: AsyncSession = Depends(get_session))
     if instance.protocol != protocol.PROTOCOL_VERSION or instance.protocol_revision != revision:
         instance.protocol = protocol.PROTOCOL_VERSION
         instance.protocol_revision = revision
+    mode = st.mode = protocol.report_mode(body)
+    presence = mode == protocol.MODE_PRESENCE
+    if instance.link_mode != mode:
+        logger.info("Instance %s (%s): link mode %s -> %s", instance.name, instance.id, instance.link_mode, mode)
+        instance.link_mode = mode
+        if presence:
+            await forget_managed_data(session, instance)
+        else:
+            instance.facts_digest = ""   # back to managed: the whole facts again
     want: dict = {}
 
     # Capabilities: the lists only when the digest changed
@@ -270,11 +286,13 @@ async def report(request: Request, session: AsyncSession = Depends(get_session))
 
     # Facts: only when the digest changed
     facts = body.get("facts") if isinstance(body.get("facts"), dict) else None
+    if facts is not None and presence:
+        facts = protocol.presence_facts(facts)
     facts_digest = str(body.get("facts_digest") or "")[:64]
     if facts is not None:
         apply_facts(instance, facts)
         instance.facts_digest = facts_digest
-        await record_addresses(session, instance, source_ip, facts)
+        await record_addresses(session, instance, source_ip, None if presence else facts)
         st.source_ip = source_ip
     elif facts_digest and facts_digest != instance.facts_digest:
         want[protocol.WANT_FACTS] = True
@@ -282,16 +300,17 @@ async def report(request: Request, session: AsyncSession = Depends(get_session))
         await record_addresses(session, instance, source_ip, None)
         st.source_ip = source_ip
 
-    stats = body.get("stats")
-    if isinstance(stats, dict):
-        instance.stats_json = json.dumps(_numeric_stats(stats))
     instance.last_seen_at = utcnow
-    history = clean_history(body.get("stats_history"))
-    if history is not None:
-        instance.stats_history_json = json.dumps(history)
-    detail = clean_history(body.get("stats_detail"))
-    if detail is not None:
-        st.stats_detail = (now, detail["hours"], detail)
+    if not presence:
+        stats = body.get("stats")
+        if isinstance(stats, dict):
+            instance.stats_json = json.dumps(_numeric_stats(stats))
+        history = clean_history(body.get("stats_history"))
+        if history is not None:
+            instance.stats_history_json = json.dumps(history)
+        detail = clean_history(body.get("stats_detail"))
+        if detail is not None:
+            st.stats_detail = (now, detail["hours"], detail)
 
     # Commands: progress, results, then what is still to deliver
     for p in (body.get("progress") if isinstance(body.get("progress"), list) else [])[:_MAX_PROGRESS]:
@@ -319,7 +338,7 @@ async def report(request: Request, session: AsyncSession = Depends(get_session))
         if isinstance(trusted, list):
             instance.trusted_ca_json = json.dumps(sorted(str(f)[:64] for f in trusted[:10]))
         support = state.get("support") if isinstance(state.get("support"), dict) else None
-        if support is not None:
+        if support is not None and not presence:
             consent_json = json.dumps(_consent(support), sort_keys=True)
             if consent_json != instance.support_consent_json:
                 instance.support_consent_json = consent_json
@@ -338,7 +357,7 @@ async def report(request: Request, session: AsyncSession = Depends(get_session))
             st.state_digest, st.reconciled_at = state_digest, now
         except Exception:
             logger.exception("Instance %s: state not reconciled", instance.id)
-    if facts is not None:
+    if facts is not None and not presence:
         await _facts_arrived(session, instance, facts)
 
     config = await _config(session)
@@ -371,17 +390,18 @@ async def report(request: Request, session: AsyncSession = Depends(get_session))
     st.want = {}
     if want:
         answer["want"] = want
-    if st.session is None and _session_wanted(instance.id, now):
-        answer["open_session"] = True
-    if st.support_request and st.support_request["expires_at"] > time.time():
-        answer["support_request"] = st.support_request
+    if not presence:
+        if st.session is None and _session_wanted(instance.id, now):
+            answer["open_session"] = True
+        if st.support_request and st.support_request["expires_at"] > time.time():
+            answer["support_request"] = st.support_request
     if want:
         next_in = WANT_NEXT_IN
-    elif commands or dispatcher.has_pending(instance.id) or st.watched_until > now or answer.get("open_session") \
-            or answer.get("support_request"):
+    elif commands or dispatcher.has_pending(instance.id) or answer.get("open_session") \
+            or answer.get("support_request") or (st.watched_until > now and not presence):
         next_in = FAST_NEXT_IN
     else:
-        next_in = config["report_interval"]
+        next_in = config["presence_interval" if presence else "report_interval"]
     answer["next_in"] = st.next_in = next_in
     st.last_report = time.monotonic()
     return JSONResponse(answer)
@@ -422,6 +442,9 @@ async def session_channel(ws: WebSocket):
     instance, _ = found
     if instance.status == "suspended":
         await ws.close(code=protocol.CLOSE_SUSPENDED, reason="suspended")
+        return
+    if instance.link_mode == protocol.MODE_PRESENCE:
+        await ws.close(code=protocol.CLOSE_DONE, reason="presence")
         return
     sess = AgentSession(instance_id=instance.id, ws=ws, source_ip=source_ip)
     await registry.register_session(sess)

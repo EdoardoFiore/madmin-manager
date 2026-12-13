@@ -144,7 +144,7 @@ async def update_instance(instance_id: str, body: UpdateIn, session: AsyncSessio
     refused = service.not_applicable(manifest, instance.madmin_version)
     if refused:
         raise HTTPException(409, f"Release non applicabile: {refused}")
-    check_capability(instance.id, protocol.CMD_UPDATE)
+    check_capability(instance, protocol.CMD_UPDATE)
     args = {"release_id": row.id, "sha256": row.sha256}
     if body.deadline:
         args["deadline"] = body.deadline

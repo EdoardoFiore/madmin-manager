@@ -57,8 +57,13 @@ class Instance(SQLModel, table=True):
     name: str = Field(max_length=100, index=True)
     description: str = Field(default="", max_length=500)
     group_id: Optional[str] = Field(default=None, foreign_key="instance_group.id", max_length=36)
-    # active | suspended | revoked | decommissioned
+    # active | suspended | revoked | decommissioned | disconnected
+    # (disconnected: left the manager keeping only its release repository)
     status: str = Field(default="active", max_length=20, index=True)
+    # What the instance shares, as its last report said: managed | presence
+    link_mode: str = Field(default="managed", max_length=10)
+    # When it left (unenroll, disconnected or decommissioned)
+    left_at: Optional[datetime] = Field(default=None)
 
     created_at: datetime = Field(default_factory=datetime.utcnow)
     enrolled_at: datetime = Field(default_factory=datetime.utcnow)
@@ -132,6 +137,9 @@ class AgentCertificate(SQLModel, table=True):
     not_after: datetime
     revoked: bool = Field(default=False)
     created_at: datetime = Field(default_factory=datetime.utcnow)
+    # full: every /agent/ endpoint; repo: the release repository only (an
+    # instance that left keeping the security updates)
+    scope: str = Field(default="full", max_length=10)
 
 
 class EnrollmentToken(SQLModel, table=True):

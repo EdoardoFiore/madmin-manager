@@ -56,6 +56,8 @@ RESULTS_BUDGET = 1024 * 1024
 #
 # Request (agent -> manager):
 #   v, instance_id, revision_min, revision_max, seq
+#   mode                   MODE_MANAGED (default when missing) or MODE_PRESENCE:
+#                          see "Link modes" below
 #   caps_digest            always; capabilities + features with it at the first
 #                          report of the agent process and when wanted
 #   stats                  {cpu_percent, mem_percent, disk_percent}
@@ -77,6 +79,20 @@ RESULTS_BUDGET = 1024 * 1024
 #   update_confirm?, kernel_confirm?, ca_bundle?
 #   support_request?       {id, operator, reason, kinds, expires_at}: an operator asks
 #                          for support access (see "Support access")
+#
+# Link modes. The customer chooses on the instance:
+#   managed    everything in this protocol
+#   presence   the manager only knows the instance is there: a report every
+#              presence_interval with mode, caps_digest (+capabilities),
+#              facts_digest (+facts restricted to PRESENCE_FACTS), state
+#              {licenses, commands, ca, update, kernel} and results; no stats,
+#              history, support or session. Only PRESENCE_COMMANDS run
+#              (licenses, relocation); anything else is refused with
+#              ERR_PRECONDITION.
+# Leaving the manager is POST /agent/unenroll {keep_repo?, csr?}: with
+# keep_repo the answer carries a certificate of scope CERT_SCOPE_REPO (same
+# CA, CN = instance_id), good only for the release repository (/repo/);
+# every other endpoint refuses it as revoked.
 #
 # Refusals: HTTP 403 {"code": "revoked"} (do not retry: wait for a new
 # enrollment) or {"code": "suspended"} (keep everything, retry after
@@ -139,6 +155,32 @@ CMD_OS_REBOOT = "os.reboot"             # {"delay_minutes", "reason"}; a new ker
 CMD_OS_REBOOT_CANCEL = "os.reboot.cancel"
 CMD_OS_SERVICES_RESTART = "os.services.restart"   # {"services"?: [names]}: those needrestart lists
 CMD_OS_AUTOUPDATE_SET = "os.autoupdate.set"       # {"time": "HH:MM", "tz", "randomize_minutes"}
+
+# Link modes (report.mode) and what a presence-only instance still does
+MODE_MANAGED = "managed"
+MODE_PRESENCE = "presence"
+LINK_MODES = (MODE_MANAGED, MODE_PRESENCE)
+# licenses, and the manager's new address (the link itself)
+PRESENCE_COMMANDS = (CMD_PING, CMD_LICENSE_INSTALL, CMD_LICENSE_REVOKE, CMD_MANAGER_RELOCATE)
+# kernel: the running one, for kernel_confirm after a reboot on trial
+PRESENCE_FACTS = ("hostname", "version", "build", "layout", "os", "os_id", "kernel")
+# Certificates: full (every /agent/ endpoint) or repo (release repository only)
+CERT_SCOPE_FULL = "full"
+CERT_SCOPE_REPO = "repo"
+
+
+def report_mode(body: Any) -> str:
+    """The link mode a report declares (managed when missing or unknown)."""
+    mode = body.get("mode") if isinstance(body, dict) else None
+    return mode if mode in LINK_MODES else MODE_MANAGED
+
+
+def presence_facts(facts: Any) -> Dict[str, Any]:
+    """The facts a presence-only instance shares."""
+    if not isinstance(facts, dict):
+        return {}
+    return {k: facts[k] for k in PRESENCE_FACTS if k in facts}
+
 
 # Heavy sections of the facts, sent by digest and fetched with inventory.get
 INVENTORY_SECTIONS = ("packages", "python", "upgrades")

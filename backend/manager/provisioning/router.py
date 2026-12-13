@@ -141,7 +141,7 @@ async def backup(ref: str, session: AsyncSession = Depends(get_session),
     instance = await _by_ref(session, ref)
     if instance.status != "active":
         raise HTTPException(409, "Istanza non attiva")
-    check_capability(instance.id, protocol.CMD_BACKUP_RUN)
+    check_capability(instance, protocol.CMD_BACKUP_RUN)
     cmd = await queue_command(session, instance.id, protocol.CMD_BACKUP_RUN, {},
                               operator=key.username, ttl=timedelta(hours=1))
     return {"command_id": cmd.id, "status": cmd.status}

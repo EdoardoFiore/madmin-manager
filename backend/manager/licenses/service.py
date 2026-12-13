@@ -20,7 +20,7 @@ from core.settings.router import get_system_settings
 from manager import pki
 from manager.agents import protocol
 from manager.agents.dispatcher import queue_command
-from manager.models import License
+from manager.models import Instance, License
 
 logger = logging.getLogger("madmin_manager.licenses")
 
@@ -80,9 +80,10 @@ async def _renew_once() -> None:
         # for up to two thirds of it (20 days with the default 30) costs no
         # licensed module (an expired token is not loaded at the next start)
         threshold = datetime.utcnow() + timedelta(days=validity * 2 / 3)
-        rows = (await session.execute(select(License).where(
+        rows = (await session.execute(select(License).join(Instance, Instance.id == License.instance_id).where(
             License.active == True,  # noqa: E712
             License.token_expires_at < threshold,
+            Instance.status.in_(("active", "suspended")),
         ))).scalars().all()
         for lic in rows:
             if lic.valid_until is not None and lic.valid_until <= datetime.utcnow():

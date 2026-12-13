@@ -72,6 +72,7 @@ def instance_out(i: Instance, detail: bool = False) -> dict:
         "id": i.id, "name": i.name, "description": i.description, "group_id": i.group_id,
         "labels": _json(i.labels_json, {}), "external_ref": i.external_ref,
         "status": i.status, "online": conn is not None,
+        "link_mode": i.link_mode, "left_at": i.left_at.isoformat() if i.left_at else None,
         "connected_at": conn.connected_at.isoformat() if conn else None,
         "last_seen_at": i.last_seen_at.isoformat() if i.last_seen_at else None,
         "last_ip": i.last_ip, "hostname": i.hostname, "madmin_version": i.madmin_version,
@@ -450,7 +451,7 @@ async def relocate(instance_id: str, body: RelocateIn, session: AsyncSession = D
     if instance.status != "active":
         raise HTTPException(409, "Istanza non attiva")
     url = await _relocate_url(session, body.url)
-    check_capability(instance.id, protocol.CMD_MANAGER_RELOCATE)
+    check_capability(instance, protocol.CMD_MANAGER_RELOCATE)
     cmd = await queue_command(session, instance.id, protocol.CMD_MANAGER_RELOCATE, {"url": url},
                               operator=user.username, ttl=RELOCATE_TTL)
     return {"command_id": cmd.id, "status": cmd.status, "url": url}

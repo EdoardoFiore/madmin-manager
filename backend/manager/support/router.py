@@ -73,6 +73,8 @@ async def _active_instance(session, instance_id: str, user: User) -> Instance:
     instance = await get_instance_or_404(session, instance_id, user)
     if instance.status != "active":
         raise HTTPException(409, "Istanza non attiva")
+    if instance.link_mode == protocol.MODE_PRESENCE:
+        raise HTTPException(409, "L'istanza è collegata in sola presenza: niente assistenza dal manager")
     return instance
 
 
@@ -112,7 +114,7 @@ async def open_ui(instance_id: str, body: UiOpen, request: Request,
                   session: AsyncSession = Depends(get_session),
                   user: User = Depends(require_permission("manager.manage"))):
     instance = await _active_instance(session, instance_id, user)
-    check_capability(instance.id, protocol.CMD_SUPPORT_UI_OPEN, 2)
+    check_capability(instance, protocol.CMD_SUPPORT_UI_OPEN, 2)
     service.allowed_minutes(instance, "ui", body.minutes)    # before the 2FA code is spent
     reason = _reason(body, instance)
     await service.check_limit(session, user.username)
@@ -129,7 +131,7 @@ async def open_ssh(instance_id: str, body: SshOpen, request: Request,
                    session: AsyncSession = Depends(get_session),
                    user: User = Depends(require_permission("manager.manage"))):
     instance = await _active_instance(session, instance_id, user)
-    check_capability(instance.id, protocol.CMD_SUPPORT_SSH_GRANT, 2)
+    check_capability(instance, protocol.CMD_SUPPORT_SSH_GRANT, 2)
     service.allowed_minutes(instance, "ssh", body.minutes)
     reason = _reason(body, instance)
     key = await service.approved_key(session, user, body.key_id)

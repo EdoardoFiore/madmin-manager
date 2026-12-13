@@ -67,7 +67,8 @@ class RolloutIn(BaseModel):
 async def _resolve(session, user: Optional[User], sel: Selection) -> List[Instance]:
     """user None = every instance (a schedule, superuser only)."""
     ids = await scope.group_ids(session, user) if user is not None else None
-    query = scope.filter_instances(select(Instance).where(Instance.status == "active"), ids)
+    query = scope.filter_instances(select(Instance).where(
+        Instance.status == "active", Instance.link_mode == protocol.MODE_MANAGED), ids)
     if sel.group_id == "none":
         query = query.where(Instance.group_id == None)  # noqa: E711
     elif sel.group_id:

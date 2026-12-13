@@ -1,15 +1,16 @@
 """
-Instances: facts, address history, revocation.
+Instances: facts, address history, link modes, revocation.
 """
 import json
 import logging
 from datetime import datetime
 from typing import Iterable, Optional, Tuple
 
-from sqlalchemy import update
+from sqlalchemy import delete, update
 from sqlmodel import select
 
-from manager.models import AgentCertificate, Instance, InstanceAddress, SupportRequest, SupportSession
+from manager.models import (AgentCertificate, Finding, Instance, InstanceAddress, InstanceInventory,
+                            InventoryChange, License, SupportRequest, SupportSession)
 from manager.agents import protocol
 from manager.agents.registry import registry
 
@@ -161,8 +162,45 @@ async def resume_instance(session, instance: Instance, by: str) -> None:
     logger.info("Instance %s (%s) resumed by %s", instance.name, instance.id, by)
 
 
+async def forget_managed_data(session, instance: Instance) -> None:
+    """What only a managed instance shares, dropped when it goes presence-only
+    or leaves: facts beyond protocol.PRESENCE_FACTS, stats, inventory and its
+    history, findings, interface addresses, the support consent. Kept: name,
+    group, labels, hostname, version, the source addresses, last seen."""
+    try:
+        facts = json.loads(instance.facts_json or "{}")
+    except ValueError:
+        facts = {}
+    instance.facts_json = json.dumps(protocol.presence_facts(facts))
+    instance.facts_digest = ""
+    instance.machine_id = ""
+    instance.stats_json = "{}"
+    instance.stats_history_json = "{}"
+    instance.support_consent_json = "{}"
+    session.add(instance)
+    for model in (InstanceInventory, InventoryChange, Finding):
+        await session.execute(delete(model).where(model.instance_id == instance.id))
+    await session.execute(delete(InstanceAddress).where(
+        InstanceAddress.instance_id == instance.id, InstanceAddress.kind != "source"))
+    known = registry.known(instance.id)
+    if known is not None:
+        known.stats_detail = None
+        known.support_request = None
+
+
 async def revoke_instance(session, instance: Instance, by: str, status: str = "revoked") -> None:
+    """status: revoked (by an operator), decommissioned (the instance left),
+    disconnected (left keeping the release repository: its repo certificate
+    is issued by the caller after this)."""
     instance.status = status
+    if status in ("decommissioned", "disconnected"):
+        instance.left_at = datetime.utcnow()
+        await forget_managed_data(session, instance)
+    # Licenses live only with the manager (the instance refuses to leave
+    # with one active; these are what its last word did not say)
+    await session.execute(update(License).where(
+        License.instance_id == instance.id, License.active == True  # noqa: E712
+    ).values(active=False, revoked_at=datetime.utcnow()))
     session.add(instance)
     await revoke_certificates(session, instance.id)
     await close_support_sessions(session, instance.id, by)

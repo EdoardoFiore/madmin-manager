@@ -20,7 +20,16 @@ export function relTime(value) {
     return `${Math.round(s / 86400)} g fa`;
 }
 
-export const STATUS_LABELS = { suspended: 'Sospesa', revoked: 'Revocata', decommissioned: 'Dismessa' };
+export const STATUS_LABELS = { suspended: 'Sospesa', revoked: 'Revocata', decommissioned: 'Dismessa', disconnected: 'Scollegata' };
+
+/** Presence-only: the customer shares name, version and address, nothing else. */
+export const isPresence = inst => inst.status === 'active' && inst.link_mode === 'presence';
+
+export function modeBadge(inst) {
+    return isPresence(inst)
+        ? '<span class="badge bg-azure-lt" title="Il cliente condivide solo nome, versione e indirizzo">Solo presenza</span>'
+        : '';
+}
 
 export function onlineBadge(inst) {
     if (inst.status === 'suspended') return '<span class="badge bg-warning-lt">Sospesa</span>';

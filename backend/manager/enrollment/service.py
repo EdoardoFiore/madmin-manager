@@ -86,6 +86,8 @@ async def target_instance(session, facts: dict, fields: RegistrationFields,
         await revoke_certificates(session, instance.id)
         await registry.disconnect(instance.id, protocol.CLOSE_SUPERSEDED, "re-enrolled")
         instance.status = "active"
+        instance.link_mode = protocol.MODE_MANAGED
+        instance.left_at = None
         instance.enrolled_at = datetime.utcnow()
         return instance
     instance = Instance(

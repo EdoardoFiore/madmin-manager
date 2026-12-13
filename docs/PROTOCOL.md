@@ -28,7 +28,7 @@ Instances are updated after the manager and can stay on an older release for a l
 | `POST /agent/register` | no | CSR + facts (+ `ca_pinned`) → `request_id`, `request_secret`, `key_fingerprint`, `poll_interval` |
 | `GET /agent/register/{id}` | no (`X-Request-Secret`) | `status` pending \| approved \| rejected \| expired; when approved, the same fields as the enroll response |
 | `POST /agent/renew` | yes (a suspended instance too) | CSR → `cert_pem` (at 2/3 of the lifetime), `ca_bundle`? during a CA rotation |
-| `POST /agent/unenroll` | yes | instance decommissioned |
+| `POST /agent/unenroll` | yes (a suspended instance too) | the instance leaves: `{}` (or no body) → decommissioned; `{keep_repo: true, csr}` → disconnected, answer `{cert_pem}` of scope `repo` (Link modes) |
 | `POST /agent/report` | yes (a suspended instance gets its refusal) | the report: state in, commands out (below) |
 | `WSS /agent/session` | yes | session channel, opened only when an answer asks for it (support) |
 | `WSS /agent/tunnel/{conn_id}` | yes | one support tunnel (binary frames) |
@@ -40,7 +40,7 @@ Instances are updated after the manager and can stay on an older release for a l
 
 - Nothing stays open between reports and nothing listens on the instance: the instance reaches the manager, never the other way round.
 - Identity: X.509 client certificate issued by the manager CA, CN = `instance_id`, 90 days. The private key (ECDSA P-256) never leaves the instance.
-- nginx verifies the chain (`ssl_verify_client optional`) and passes `X-SSL-Client-Verify` and `X-SSL-Client-Cert`. The manager looks up the sha256 fingerprint: unknown or revoked certificate, or instance not `active`, means refusal.
+- nginx verifies the chain (`ssl_verify_client optional`) and passes `X-SSL-Client-Verify` and `X-SSL-Client-Cert`. The manager looks up the sha256 fingerprint: unknown or revoked certificate, a certificate of scope `repo`, or instance not `active`, means refusal.
 - The instance trusts only the manager CA (pinned at enrollment) and checks the hostname.
 
 ## Enrollment token
@@ -78,6 +78,24 @@ The manager side has these limits:
 - each request expires (14 days by default);
 - the rate limit is per source IP and is reset by every accepted call.
 
+## Link modes
+
+The customer chooses on the instance what it shares:
+
+| mode | reports | what the manager gets | what it can do |
+|---|---|---|---|
+| `managed` (default) | every `next_in` (above) | everything below | every command the instance advertises, support with consent, backups |
+| `presence` | every `presence_interval` (`config`, 15 minutes by default; sooner while commands are pending) | `mode`, `caps_digest`, `facts` restricted to `PRESENCE_FACTS` (`hostname`, `version`, `build`, `layout`, `os`, `os_id`, `kernel`), `state` {`licenses`, `commands`, `ca`, `update`, `kernel`}, `results`; no stats, no history, no support | `PRESENCE_COMMANDS` only: `agent.ping`, `license.install`, `license.revoke`, `manager.relocate`; the UI and API refuse the others with 409, a command queued before the change fails with `precondition`; no session (`open_session` is never sent, the session channel is closed at once) |
+
+The report carries `mode` (missing or unknown = `managed`). When an instance goes `presence` the manager drops what only a managed instance shares: facts beyond `PRESENCE_FACTS`, machine-id, stats and their history, inventory and its changes, findings, interface addresses, the support consent. Name, group, labels, source addresses and last contact stay. Back to `managed`, the manager asks for the facts again.
+
+Leaving the manager is `POST /agent/unenroll` (the instance refuses while a license is active; the manager deactivates any left):
+
+- no body or `{}`: the instance is `decommissioned`, every certificate revoked;
+- `{keep_repo: true, csr}`: the instance is `disconnected`, its certificates revoked and a new one issued for the CSR with scope `repo` (same CA, CN = `instance_id`, 90 days). It is refused everywhere under `/agent/` (as revoked) and is good only for the release repository (`/repo/`, Phase 6.4) while the instance stays `disconnected`. A new enrollment (token with `reenroll_instance_id`) revokes it.
+
+Both drop the same data as `presence`. A standalone instance (never enrolled, or left without `keep_repo`) has no link with any manager.
+
 ## Report (`POST /agent/report`)
 
 The agent sends a report every `next_in` seconds, as the last answer said, with ±20 % jitter so a fleet does not report in step. The manager sets `next_in`:
@@ -95,6 +113,7 @@ Report (agent → manager):
 | field | when | content |
 |---|---|---|
 | `v`, `instance_id`, `revision_min`, `revision_max` | always | `instance_id` must be the certificate's |
+| `mode` | always | `managed` \| `presence` (Link modes) |
 | `caps_digest` | always | `protocol.caps_digest(capabilities, features)` |
 | `capabilities` {command: version}, `features` [names] | first report of the agent process, and when wanted | |
 | `stats` | always | `cpu_percent`, `mem_percent`, `disk_percent` (numbers only) |
@@ -166,7 +185,7 @@ Refusals:
 | key | range (s) | default | meaning |
 |---|---|---|---|
 | `report_interval` | 30–600 | 60 | `next_in` when nothing is going on |
-| `presence_interval` | 300–3600 | 900 | reports of a presence-only instance (not used yet) |
+| `presence_interval` | 300–3600 | 900 | `next_in` of a presence-only instance when nothing is pending |
 | `facts_interval` | 60–3600 | 300 | seconds between facts checks (facts are sent only when changed) |
 | `backoff_max` | 30–900 | 60 | longest wait after a failed report, and between two registration polls after an error |
 

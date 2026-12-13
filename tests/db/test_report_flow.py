@@ -10,6 +10,7 @@ import pytest
 from manager.agents import dispatcher, protocol
 from manager.agents.registry import registry
 from manager.models import Command, Instance
+from sqlmodel import select
 
 from dbhelpers import cert_headers, enrolled, fresh
 
@@ -63,7 +64,7 @@ async def test_first_report_wants_lists_then_quiet(client, session, agent):
     assert a["v"] == 1 and a["revision"] == 1 and a["commands"] == [] and a["ack"] == {"results": []}
     assert a["want"] == {protocol.WANT_CAPABILITIES: True, protocol.WANT_FACTS: True}
     assert a["next_in"] == 5
-    assert set(a["config"]) == {"report_interval", "facts_interval", "backoff_max"}
+    assert set(a["config"]) == {"report_interval", "facts_interval", "backoff_max", "presence_interval"}
     assert registry.is_online(inst.id)
 
     r = await post(client, pem, body(inst, capabilities=CAPS, features=FEATURES, facts=FACTS))
@@ -265,3 +266,102 @@ async def test_request_expired_and_reloaded(session, agent):
     await support.load_requests()
     assert (await fresh(session, SupportRequest, live.id)).status == "expired"
     assert registry.known(inst.id).support_request is None
+
+
+# --- Link modes ---
+
+async def test_presence_keeps_only_what_is_shared(client, session, agent):
+    from manager.models import Finding, InstanceAddress, InstanceInventory
+    inst, pem, _ = agent
+    await post(client, pem, body(inst, capabilities=CAPS, features=FEATURES, facts=FACTS))
+    session.add(InstanceInventory(instance_id=inst.id, section="packages", digest="d", items_json="[]"))
+    session.add(Finding(instance_id=inst.id, advisory_id="CVE-1", kind="os", package="p"))
+    await session.commit()
+    stale = await dispatcher.queue_command(session, inst.id, protocol.CMD_BACKUP_RUN, {}, operator="op")
+
+    facts = {**FACTS, "version": "2.46.0"}
+    r = await post(client, pem, body(inst, mode=protocol.MODE_PRESENCE, facts_digest="facts-2", facts=facts,
+                                     stats_history={"hours": 24}))
+    a = r.json()
+    assert r.status_code == 200 and a["commands"] == []
+    assert "open_session" not in a and "support_request" not in a
+    row = await _instance(session, inst.id)
+    assert row.link_mode == protocol.MODE_PRESENCE and row.madmin_version == "2.46.0"
+    assert set(json.loads(row.facts_json)) <= set(protocol.PRESENCE_FACTS)
+    assert row.machine_id == "" and row.stats_json == "{}"
+    assert (await session.execute(select(InstanceInventory).where(InstanceInventory.instance_id == inst.id))).first() is None
+    assert (await session.execute(select(Finding).where(Finding.instance_id == inst.id))).first() is None
+    kinds = {r.kind for r in (await session.execute(
+        select(InstanceAddress).where(InstanceAddress.instance_id == inst.id))).scalars()}
+    assert kinds == {"source"}
+    # A command queued before the change is not sent: it fails at once
+    got = await fresh(session, Command, stale.id)
+    assert got.status == "failed" and got.error_code == protocol.ERR_PRECONDITION
+
+    # Nothing pending any more: the presence interval
+    a = (await post(client, pem, body(inst, mode=protocol.MODE_PRESENCE, facts_digest="facts-2"))).json()
+    assert a["next_in"] == a["config"]["presence_interval"]
+
+
+async def test_presence_refuses_commands_but_licenses(session, agent):
+    from fastapi import HTTPException
+    inst, _, _ = agent
+    st = registry.state(inst.id)
+    st.mode = protocol.MODE_PRESENCE
+    with pytest.raises(HTTPException) as e:
+        dispatcher.check_capability(inst.id, protocol.CMD_BACKUP_RUN)
+    assert e.value.status_code == 409
+    dispatcher.check_capability(inst.id, protocol.CMD_LICENSE_INSTALL)
+    # From the stored mode too (no report since the manager started)
+    registry.forget(inst.id)
+    row = await _instance(session, inst.id)
+    row.link_mode = protocol.MODE_PRESENCE
+    with pytest.raises(HTTPException):
+        dispatcher.check_capability(row, protocol.CMD_OS_REBOOT)
+    dispatcher.check_capability(row, protocol.CMD_MANAGER_RELOCATE)
+
+
+async def test_back_to_managed_wants_the_facts(client, session, agent):
+    inst, pem, _ = agent
+    await post(client, pem, body(inst, mode=protocol.MODE_PRESENCE, capabilities=CAPS, features=FEATURES,
+                                 facts=FACTS))
+    a = (await post(client, pem, body(inst, facts_digest="facts-1"))).json()
+    assert a["want"].get(protocol.WANT_FACTS) is True
+    assert (await _instance(session, inst.id)).link_mode == protocol.MODE_MANAGED
+
+
+async def test_unenroll_keeping_the_repository(client, session, agent):
+    from manager.agents.auth import authenticate
+    from manager.models import AgentCertificate, License
+    from dbhelpers import new_csr
+    inst, pem, row = agent
+    session.add(License(instance_id=inst.id, feature="x"))
+    await session.commit()
+    headers = {**cert_headers(pem), "content-type": "application/json"}
+    r = await client.post("/agent/unenroll", content=json.dumps({"keep_repo": True, "csr": new_csr()}),
+                          headers=headers)
+    assert r.status_code == 200, r.text
+    repo_pem = r.json()["cert_pem"]
+    got = await _instance(session, inst.id)
+    assert got.status == "disconnected" and got.left_at is not None
+    assert (await fresh(session, AgentCertificate, row.id)).revoked
+    lic = (await session.execute(select(License).where(License.instance_id == inst.id))).scalar_one()
+    assert lic.active is False and lic.revoked_at is not None
+    # The repository certificate opens nothing under /agent/
+    r = await post(client, repo_pem, body(inst))
+    assert r.status_code == 403 and r.json()["code"] == protocol.REFUSED_REVOKED
+    stored = (await session.execute(select(AgentCertificate).where(
+        AgentCertificate.instance_id == inst.id, AgentCertificate.revoked == False))).scalar_one()  # noqa: E712
+    assert stored.scope == protocol.CERT_SCOPE_REPO
+    from starlette.requests import Request
+    req = Request({"type": "http", "method": "GET", "path": "/repo/index.json",
+                   "headers": [(k.encode(), v.encode()) for k, v in cert_headers(repo_pem).items()]})
+    found = await authenticate(session, req, scopes=(protocol.CERT_SCOPE_REPO,))
+    assert found is not None and found[0].id == inst.id
+
+
+async def test_unenroll_without_body_decommissions(client, session, agent):
+    inst, pem, _ = agent
+    r = await client.post("/agent/unenroll", headers=cert_headers(pem))
+    assert r.status_code == 200 and r.json() == {}
+    assert (await _instance(session, inst.id)).status == "decommissioned"

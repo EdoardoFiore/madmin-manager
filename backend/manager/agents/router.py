@@ -183,12 +183,35 @@ async def renew(body: RenewRequest, agent=Depends(require_agent_or_suspended), s
     return out
 
 
+class UnenrollRequest(BaseModel):
+    # Keep this manager as the release repository: a certificate of scope
+    # repo is issued for the CSR (protocol "Link modes")
+    keep_repo: bool = False
+    csr: str = Field("", max_length=8192)
+
+
 @router.post("/unenroll")
-async def unenroll(agent=Depends(require_agent_or_suspended), session: AsyncSession = Depends(get_session)):
+async def unenroll(request: Request, agent=Depends(require_agent_or_suspended),
+                   session: AsyncSession = Depends(get_session)):
     instance, _ = agent
+    raw = await request.body()
+    try:
+        body = UnenrollRequest.model_validate_json(raw) if raw.strip() else UnenrollRequest()
+    except ValueError:
+        raise HTTPException(422, "Richiesta non valida")
     instance = await session.get(Instance, instance.id)
-    await revoke_instance(session, instance, by="instance", status="decommissioned")
-    return {}
+    if not body.keep_repo:
+        await revoke_instance(session, instance, by="instance", status="decommissioned")
+        return {}
+    try:
+        cert_pem, fp, serial, nb, na = pki.sign_agent_csr(body.csr, instance.id)
+    except pki.PKIError as e:
+        raise HTTPException(400, str(e))
+    await revoke_instance(session, instance, by="instance", status="disconnected")
+    session.add(AgentCertificate(instance_id=instance.id, fingerprint=fp, serial=serial, scope=protocol.CERT_SCOPE_REPO,
+                                 not_before=nb.replace(tzinfo=None), not_after=na.replace(tzinfo=None)))
+    await session.commit()
+    return {"cert_pem": cert_pem.decode()}
 
 
 # --- Backups ---

@@ -550,7 +550,7 @@ Decided 2026-12-12, after security doubts about the always-open control socket. 
 | 6.0 | MADMIN: reboot of the machine from the panel (password, banner "reboot needed"), local confirmation of a kernel on trial without a manager. Manager: licenses renewed after a third of their life | MADMIN 2.42.0, Manager 1.13.0 |
 | 6.1 | Report + session channel instead of `/agent/ws` (docs/PROTOCOL.md) | Manager 1.13.0, MADMIN 2.43.0 |
 | 6.2 | Support only with the instance's consent (24 h at most, or "always allowed" set locally), support requests from the manager; no restore from the manager (the manager keeps backups, MADMIN restores, also from the CLI at reinstall) | Manager 1.14.0, MADMIN 2.44.0 |
-| 6.3 | Link modes: managed, presence only, disconnected (security updates from the old manager, `repo` certificate), standalone; no disconnection while a license is active | |
+| 6.3 | Link modes: managed, presence only, disconnected (security updates from the old manager, `repo` certificate), standalone; no disconnection while a license is active | Manager 1.16.0, MADMIN 2.46.0 |
 | 6.4 | Signed release index (serial, expiry, sha256 and size of every file checked before root opens it, channel, security, fixes, support end); automatic security and end-of-support updates in night rings with a hold of at most 7 days; public or registered-only repository | |
 
 - [x] 6.0
@@ -559,7 +559,8 @@ Decided 2026-12-12, after security doubts about the always-open control socket. 
 - [x] 6.2 MADMIN: `policy.json` (consent 1–24 h, standing, refused requests; outside the configuration export), page Manager (link, support, backups on the manager) with banners for a request and an active consent, `support.ui.open`/`support.ssh.grant` version 2 refused without consent and clipped to its end, access ended when the consent ends, local restore (UI, `python -m core.manager restore`, `setup-madmin.sh --manager-restore`). Manager: consent kept from `state.support`, 409 before the 2FA code without it, sessions of a kind no longer allowed closed, support requests (one open per instance, 1 hour) in the answers, `GET /agent/backups`, restore removed, migration 0012.
 - [x] 6.2 Test on the test server (2026-12-12, manager 1.14.0 ↔ MADMIN 2.44.2 on 103, 45/45): no consent → 409; request → banner, refused / allowed; UI and SSH under consent; withdrawal closes the tunnels; standing; local restore from MADMIN and the CLI. Found there: the support account's expiry stored without its time zone (MADMIN 2.44.2).
 - [x] 6.2 follow-up: the reason travels with the consent (`state.support.consent.reason`), the operator does not repeat it; MADMIN shows the manager in Settings (card) and its backups in the Backup card (Manager 1.15.0, MADMIN 2.45.0).
-- [ ] 6.3
+- [x] 6.3 Manager: `report.mode` (presence: facts cut to `PRESENCE_FACTS`, only licenses and relocation, `presence_interval`, managed data dropped on entry), `/agent/unenroll {keep_repo, csr}` (status `disconnected`, certificate of scope `repo` refused under `/agent/`), licenses deactivated when an instance leaves, schedulers and rollouts managed only, migration 0013. MADMIN: mode in `policy.json`, presence report, commands filtered, disconnect (keep the repository or isolate, refused with an active license), card in Settings.
+- [ ] 6.3 Test on the test server.
 - [ ] 6.4
 
 ## 11. Compatibility policy (from Phase 2 on)

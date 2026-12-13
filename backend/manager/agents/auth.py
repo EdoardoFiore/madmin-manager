@@ -12,6 +12,10 @@ lookup by sha256 fingerprint (revocation is immediate, no CRL). A suspended
 instance is recognised only where the caller allows it (report and session, to
 answer "suspended"; certificate renewal and unenroll, so a suspension does not let
 the identity expire).
+
+A certificate has a scope: full (every /agent/ endpoint) or repo (an instance
+that left keeping its security updates: the release repository only). Every
+caller but the repository refuses a repo certificate as revoked.
 """
 from typing import Optional, Tuple
 from urllib.parse import unquote
@@ -23,8 +27,8 @@ from manager import pki
 from manager.models import AgentCertificate, Instance
 
 
-async def authenticate(session, conn: HTTPConnection,
-                       allow_suspended: bool = False) -> Optional[Tuple[Instance, AgentCertificate]]:
+async def authenticate(session, conn: HTTPConnection, allow_suspended: bool = False,
+                       scopes: tuple = ("full",)) -> Optional[Tuple[Instance, AgentCertificate]]:
     if conn.headers.get("x-ssl-client-verify") != "SUCCESS":
         return None
     raw = conn.headers.get("x-ssl-client-cert", "")
@@ -41,7 +45,12 @@ async def authenticate(session, conn: HTTPConnection,
     if row is None:
         return None
     cert, instance = row
+    if cert.revoked or cert.scope not in scopes:
+        return None
+    if cert.scope == "repo":
+        # The repository serves instances that left, keeping the updates
+        return (instance, cert) if instance.status == "disconnected" else None
     allowed = ("active", "suspended") if allow_suspended else ("active",)
-    if cert.revoked or instance.status not in allowed:
+    if instance.status not in allowed:
         return None
     return instance, cert

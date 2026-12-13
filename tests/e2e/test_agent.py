@@ -328,3 +328,43 @@ def test_dashboard_counts(admin, agent):
     assert agent.report()[0] == 200
     status, out = api("GET", "/api/dashboard", admin, expect=200)
     assert out["online"] >= 1 and out["revoked"] >= 1
+
+
+# --- link modes ---
+
+@pytest.fixture(scope="module")
+def presence(admin, tmp_path_factory):
+    return enroll_agent(admin, tmp_path_factory, "fw-e2e-presence")
+
+
+def test_presence_only(admin, presence):
+    status, out, _ = presence.report(lists=True, mode="presence")
+    assert status == 200, out
+    assert "open_session" not in out and "support_request" not in out
+    inst = _instance(admin, presence)
+    assert inst["link_mode"] == "presence" and inst["madmin_version"] == FACTS["version"]
+    assert set(inst["facts"]) <= {"hostname", "version", "build", "layout", "os", "os_id", "kernel"}
+    assert inst["stats"] == {}
+    # Only licenses (and relocation): the rest is refused before it is queued
+    api("POST", f"/api/instances/{presence.instance_id}/backups", admin, {}, expect=409)
+    api("POST", f"/api/instances/{presence.instance_id}/support/requests", admin,
+        {"kinds": ["ui"], "reason": "e2e presence"}, expect=409)
+    # Nothing to do: the next report after the presence interval
+    status, out, _ = presence.report(mode="presence")
+    assert out["next_in"] == out["config"]["presence_interval"]
+
+
+def test_disconnect_keeping_the_repository(admin, presence):
+    status, out, _ = presence.post("/agent/unenroll", {"keep_repo": True, "csr": presence.csr()})
+    assert status == 200 and "BEGIN CERTIFICATE" in out["cert_pem"], out
+    repo_pem = out["cert_pem"]
+    inst = _instance(admin, presence)
+    assert inst["status"] == "disconnected" and inst["left_at"]
+    # The old certificate is revoked, the repository one opens nothing under /agent/
+    status, out, _ = presence.report(mode="presence")
+    assert status == 403 and out["code"] == "revoked"
+    (presence.dir / "cert.pem").write_text(repo_pem)
+    status, out, _ = presence.report(mode="presence")
+    assert status == 403 and out["code"] == "revoked"
+    status, _, _ = presence.post("/agent/renew", {"csr": presence.csr()})
+    assert status == 403

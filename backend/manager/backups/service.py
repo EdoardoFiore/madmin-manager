@@ -60,7 +60,8 @@ async def _schedule_once() -> None:
             return
         due_before = datetime.utcnow() - timedelta(hours=interval)
         instances = (await session.execute(select(Instance).where(
-            Instance.status == "active", Instance.backup_enabled == True  # noqa: E712
+            Instance.status == "active", Instance.backup_enabled == True,  # noqa: E712
+            Instance.link_mode == protocol.MODE_MANAGED,
         ))).scalars().all()
         for inst in instances:
             # Only connected instances: a command queued for an offline one

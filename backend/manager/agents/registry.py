@@ -69,6 +69,8 @@ class AgentState:
     features: Set[str] = field(default_factory=set)
     caps_digest: str = ""
     revision: int = protocol.PROTOCOL_REVISION
+    # Link mode of the last report (protocol.LINK_MODES)
+    mode: str = protocol.MODE_MANAGED
     connected_at: datetime = field(default_factory=datetime.utcnow)   # first report of this online streak
     last_report: float = 0.0          # monotonic
     next_in: int = 60

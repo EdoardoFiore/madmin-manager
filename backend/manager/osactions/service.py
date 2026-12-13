@@ -122,7 +122,8 @@ async def reconcile_all(session) -> int:
     """After a change of Settings or of a group's time: every connected instance."""
     from core.settings.router import get_system_settings
     settings = await get_system_settings(session)
-    rows = (await session.execute(select(Instance).where(Instance.status == "active"))).scalars().all()
+    rows = (await session.execute(select(Instance).where(
+        Instance.status == "active", Instance.link_mode == protocol.MODE_MANAGED))).scalars().all()
     n = 0
     for inst in rows:
         n += await reconcile(session, inst, settings)
