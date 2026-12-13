@@ -143,7 +143,8 @@ def test_canary_label():
     class I:
         labels_json = ""
     for labels, canary in (({"canary": "si"}, True), ({"canary": True}, True), ({"canary": "0"}, False),
-                           ({"canary": "No"}, False), ({"canary": ""}, False), ({"site": "a"}, False), ([], False)):
+                           ({"canary": "No"}, False), ({"canary": "off"}, False), ({"canary": ""}, False),
+                           ({"site": "a"}, False), ([], False)):
         I.labels_json = __import__("json").dumps(labels)
         assert report.is_canary(I) is canary, labels
     I.labels_json = "{broken"

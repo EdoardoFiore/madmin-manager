@@ -132,7 +132,7 @@ def _autoupdate(raw) -> Optional[dict]:
 
 
 def is_canary(instance) -> bool:
-    """The label canary (any value but empty, 0, false, no): ring 0."""
+    """The label canary (protocol.is_canary): ring 0, first in a rollout."""
     return canary_label(instance.labels_json)
 
 
@@ -141,8 +141,7 @@ def canary_label(labels_json: str) -> bool:
         labels = json.loads(labels_json or "{}")
     except ValueError:
         return False
-    value = labels.get("canary") if isinstance(labels, dict) else None
-    return value is not None and str(value).strip().lower() not in ("", "0", "false", "no")
+    return protocol.is_canary(labels.get("canary") if isinstance(labels, dict) else None)
 
 
 async def updates_for(session, instance) -> dict:

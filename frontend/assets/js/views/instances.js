@@ -1597,7 +1597,7 @@ registerActions({
                     <div class="invalid-feedback"></div></div>
                 ${field('description', 'Descrizione', { maxlength: 500, value: i.description, col: 'col-12' })}
                 ${field('labels', 'Etichette', { type: 'textarea', rows: 3, mono: true, value: labelsToText(i.labels), col: 'col-md-7',
-                    format: 'chiave=valore, una per riga', hint: '<code>canary=true</code> = prima nei rollout' })}
+                    format: 'chiave=valore, una per riga', hint: '<code>canary=true</code> = prima nei rollout e turno 0 degli aggiornamenti automatici' })}
                 ${field('external_ref', 'Riferimento esterno', { maxlength: 100, mono: true, value: i.external_ref || '', col: 'col-md-5',
                     attrs: manager ? '' : 'readonly', hint: manager ? 'id nel sistema di provisioning' : 'lo imposta il provisioning o un superuser' })}
                 ${field('backup_enabled', 'Backup pianificati', { type: 'checkbox', checked: i.backup_enabled, col: 'col-12' })}

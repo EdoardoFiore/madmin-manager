@@ -110,7 +110,9 @@ async def _reboot_recommended(session) -> set:
 
 
 def _is_canary(i: Instance) -> bool:
-    return str(json.loads(i.labels_json or "{}").get("canary", "")).lower() in ("true", "1", "yes", "si")
+    """The same reading as the rings of the automatic updates."""
+    from manager.agents.report import canary_label
+    return canary_label(i.labels_json)
 
 
 async def _check_args(session, body: RolloutIn) -> dict:
