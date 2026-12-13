@@ -8,6 +8,11 @@ All notable changes to MADMIN Manager. Versions follow [Semantic Versioning](htt
 
 Every block of work that is pushed bumps the version (`MANAGER_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. The manager is updated by rerunning `setup-manager.sh` from a checkout of the version (schema steps run at startup). The wire protocol has its own versioning (`docs/PROTOCOL.md`), the MADMIN instances theirs (MADMIN `CHANGELOG.md`).
 
+## [1.22.1] - 2026-12-13
+
+### Docs
+- Removed `docs/TEMP-stato-lavori.md`: a temporary summary of phases 0-5 (2026-11-13), meant to go once the work was on `main`. The current sources are `docs/ROADMAP.md`, `docs/OPERATIONS.md` and `docs/PROTOCOL.md`; the old text stays in git history.
+
 ## [1.22.0] - 2026-12-13
 
 Post-quantum: hybrid release signatures (Ed25519 + ML-DSA) and the TLS key exchange of each instance; the manager on Ubuntu 26.04. Schema step 0016. Pairs with MADMIN 2.52.0 (protocol copy, signing scripts). Rerun `setup-manager.sh` (nginx passes the TLS group of the reports).
