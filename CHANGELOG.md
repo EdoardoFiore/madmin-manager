@@ -8,6 +8,11 @@ All notable changes to MADMIN Manager. Versions follow [Semantic Versioning](htt
 
 Every block of work that is pushed bumps the version (`MANAGER_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. The manager is updated by rerunning `setup-manager.sh` from a checkout of the version (schema steps run at startup). The wire protocol has its own versioning (`docs/PROTOCOL.md`), the MADMIN instances theirs (MADMIN `CHANGELOG.md`).
 
+## [1.16.1] - 2026-12-13
+
+### Fixed
+- A command still queued when an instance left (a license install, say) was delivered after the instance enrolled again: a license the manager had already deactivated got installed. Leaving or revoking an instance now fails the commands still waiting, and the state reconciliation revokes on the instance any license it holds that is no longer active here. Found in the link-mode test on the test server.
+
 ## [1.16.0] - 2026-12-13
 
 Link modes (MADMIN 2.46.0). Schema step 0013 (`instance.link_mode`, `instance.left_at`, `agent_certificate.scope`).
