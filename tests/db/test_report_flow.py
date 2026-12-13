@@ -404,3 +404,43 @@ async def test_rings_and_hold_in_the_answer(client, session, agent):
         await session.delete(await session.get(Release, rid))
     await session.commit()
     report.invalidate_config()
+
+
+async def test_failures_in_the_first_rings_hold_the_release(client, session, agent):
+    """A canary whose automatic update rolled back holds the release
+    (hold_by auto, once): the next answers carry it in updates.hold."""
+    from manager.agents import report
+    from manager.models import Release
+    inst, pem, _ = agent
+    row = await _instance(session, inst.id)
+    row.labels_json = json.dumps({"canary": "1"})
+    session.add(row)
+    session.add(Release(id="9.2.0+bad", version="9.2.0", build="bad", sha256="0" * 64))
+    await session.commit()
+    report.invalidate_config()
+    last = {"release_id": "9.2.0+bad", "reason": "security", "at": 1765000000, "result": "started"}
+    await post(client, pem, body(inst, state={"autoupdate": {"planned": None, "last": last}}))
+    assert (await session.get(Release, "9.2.0+bad")).hold_until is None
+
+    last = {**last, "result": "rolled_back"}
+    await post(client, pem, body(inst, state={"autoupdate": {"planned": None, "last": last}}))
+    session.expire_all()
+    rel = await session.get(Release, "9.2.0+bad")
+    assert rel.hold_by == "auto" and rel.hold_until is not None and rel.auto_hold_at is not None
+    a = (await post(client, pem, body(inst, state={"autoupdate": {"planned": None, "last": last}}))).json()
+    assert a["updates"]["hold"] == ["9.2.0+bad"]
+
+    # resumed by an operator: not held again
+    rel.hold_until, rel.hold_by = None, ""
+    session.add(rel)
+    await session.commit()
+    last = {**last, "at": 1765000100, "result": "failed"}
+    await post(client, pem, body(inst, state={"autoupdate": {"planned": None, "last": last}}))
+    session.expire_all()
+    assert (await session.get(Release, "9.2.0+bad")).hold_until is None
+    await session.delete(await session.get(Release, "9.2.0+bad"))
+    row = await _instance(session, inst.id)
+    row.labels_json = "{}"
+    session.add(row)
+    await session.commit()
+    report.invalidate_config()
