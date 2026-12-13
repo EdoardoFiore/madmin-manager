@@ -34,8 +34,10 @@ Compatibility rules (normative, see docs/PROTOCOL.md):
 """
 import hashlib
 import json
+import re
 import time
 import uuid
+from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
 
 # Major version of the report and of the session frames (`v`): never bumped
@@ -367,3 +369,136 @@ def clamp_seconds(value, bounds: Tuple[int, int], default: int) -> int:
     except (TypeError, ValueError):
         return default
     return min(bounds[1], max(bounds[0], seconds))
+
+
+# --- Release index (index.json + index.json.sig) ---
+#
+# The list of the releases a repository distributes, signed offline with a
+# release key (scripts/sign-index.sh) like the releases themselves: Ed25519
+# over the exact bytes of index.json, raw 64-byte signature in index.json.sig.
+# The manager keeps it and serves it (GET /agent/index.json[.sig] with the
+# instance certificate, /repo/index.json[.sig] for the release repository);
+# every instance checks it with its own release keys, and the updater checks
+# a release file against its entry (size and sha256 of the whole file)
+# before opening it.
+#
+#   format       INDEX_FORMAT
+#   serial       increases with every index; an instance never accepts a
+#                lower one than the last it accepted
+#   issued_at, expires   ISO 8601 UTC; an expired index is not used for
+#                automatic installs
+#   releases     [{release_id, version, file_sha256, file_size, channel
+#                (stable | candidate), security (none | high | critical),
+#                fixes [{id, component, severity}], published_at,
+#                supported_until (date), withdrawn}]
+
+INDEX_FORMAT = 1
+INDEX_MAX = 1024 * 1024
+INDEX_RELEASES_MAX = 500
+INDEX_FIXES_MAX = 200
+INDEX_VALIDITY_DAYS = 120
+RELEASE_CHANNELS = ("stable", "candidate")
+SECURITY_LEVELS = ("none", "high", "critical")
+FIX_SEVERITIES = ("low", "medium", "high", "critical", "unknown")
+RELEASE_ID_PATTERN = r"^[0-9A-Za-z.+_-]{1,80}$"
+_RELEASE_ID_RE = re.compile(RELEASE_ID_PATTERN)
+_VERSION_RE = re.compile(r"^\d{1,4}\.\d{1,4}\.\d{1,4}$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_FIX_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,80}$")
+_COMPONENT_RE = re.compile(r"^(madmin|os|python:[A-Za-z0-9._-]{1,80})$")
+
+
+class ReleaseIndexError(ValueError):
+    """An index.json that is not one."""
+
+
+def iso_time(value: Any) -> float:
+    """Epoch seconds of an ISO 8601 time or date (UTC when no zone)."""
+    if not isinstance(value, str) or not 10 <= len(value) <= 40:
+        raise ReleaseIndexError(f"data non valida: {value!r}")
+    try:
+        d = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise ReleaseIndexError(f"data non valida: {value!r}")
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=timezone.utc)
+    return d.timestamp()
+
+
+def _entry(raw: Any) -> Dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise ReleaseIndexError("voce di release non valida")
+    rid = raw.get("release_id")
+    if not isinstance(rid, str) or not _RELEASE_ID_RE.match(rid):
+        raise ReleaseIndexError(f"release_id non valido: {rid!r}")
+    version = raw.get("version")
+    if not isinstance(version, str) or not _VERSION_RE.match(version) or not rid.startswith(version):
+        raise ReleaseIndexError(f"{rid}: versione non valida")
+    sha = raw.get("file_sha256")
+    size = raw.get("file_size")
+    if not isinstance(sha, str) or not _SHA256_RE.match(sha):
+        raise ReleaseIndexError(f"{rid}: file_sha256 non valido")
+    if not isinstance(size, int) or isinstance(size, bool) or not 0 < size <= 1024 ** 3:
+        raise ReleaseIndexError(f"{rid}: file_size non valido")
+    channel, security = raw.get("channel"), raw.get("security", "none")
+    if channel not in RELEASE_CHANNELS:
+        raise ReleaseIndexError(f"{rid}: channel non valido")
+    if security not in SECURITY_LEVELS:
+        raise ReleaseIndexError(f"{rid}: security non valido")
+    fixes = raw.get("fixes", [])
+    if not isinstance(fixes, list) or len(fixes) > INDEX_FIXES_MAX:
+        raise ReleaseIndexError(f"{rid}: fixes non valido")
+    clean_fixes = []
+    for f in fixes:
+        if not isinstance(f, dict) or not isinstance(f.get("id"), str) or not _FIX_ID_RE.match(f["id"]) \
+                or not isinstance(f.get("component"), str) or not _COMPONENT_RE.match(f["component"]) \
+                or f.get("severity", "unknown") not in FIX_SEVERITIES:
+            raise ReleaseIndexError(f"{rid}: voce di fixes non valida")
+        clean_fixes.append({"id": f["id"], "component": f["component"], "severity": f.get("severity", "unknown")})
+    withdrawn = raw.get("withdrawn", False)
+    if not isinstance(withdrawn, bool):
+        raise ReleaseIndexError(f"{rid}: withdrawn non valido")
+    published, supported = raw.get("published_at"), raw.get("supported_until")
+    iso_time(published)
+    iso_time(supported)
+    return {"release_id": rid, "version": version, "file_sha256": sha, "file_size": size, "channel": channel,
+            "security": security, "fixes": clean_fixes, "published_at": published,
+            "supported_until": supported, "withdrawn": withdrawn}
+
+
+def parse_index(raw: bytes) -> Dict[str, Any]:
+    """The index, checked field by field (the signature is the caller's:
+    it needs the release keys). Raises ReleaseIndexError."""
+    if not isinstance(raw, (bytes, bytearray)) or len(raw) > INDEX_MAX:
+        raise ReleaseIndexError("indice troppo grande")
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise ReleaseIndexError("indice non leggibile (JSON)")
+    if not isinstance(data, dict) or data.get("format") != INDEX_FORMAT:
+        raise ReleaseIndexError("formato dell'indice non supportato")
+    serial = data.get("serial")
+    if not isinstance(serial, int) or isinstance(serial, bool) or serial < 1:
+        raise ReleaseIndexError("serial non valido")
+    issued, expires = iso_time(data.get("issued_at")), iso_time(data.get("expires"))
+    if expires <= issued:
+        raise ReleaseIndexError("scadenza precedente all'emissione")
+    releases = data.get("releases")
+    if not isinstance(releases, list) or len(releases) > INDEX_RELEASES_MAX:
+        raise ReleaseIndexError("elenco delle release non valido")
+    entries = [_entry(r) for r in releases]
+    if len({e["release_id"] for e in entries}) != len(entries):
+        raise ReleaseIndexError("release ripetuta nell'indice")
+    return {"format": INDEX_FORMAT, "serial": serial, "issued_at": data["issued_at"], "expires": data["expires"],
+            "releases": entries}
+
+
+def index_entry(index: Dict[str, Any], release_id: str) -> Optional[Dict[str, Any]]:
+    for e in index.get("releases") or []:
+        if e["release_id"] == release_id:
+            return e
+    return None
+
+
+def index_expired(index: Dict[str, Any], now: Optional[float] = None) -> bool:
+    return iso_time(index["expires"]) <= (time.time() if now is None else now)
