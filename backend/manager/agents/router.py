@@ -332,6 +332,19 @@ async def rescue(request: Request, agent=Depends(require_agent), session: AsyncS
 
 # --- Releases (madmin.update) ---
 
+@router.get("/index.json")
+async def release_index_json(agent=Depends(require_agent), session: AsyncSession = Depends(get_session)):
+    """The signed release index (404 until one is uploaded)."""
+    from manager.releases.repo import index_file
+    return await index_file(session, False)
+
+
+@router.get("/index.json.sig")
+async def release_index_sig(agent=Depends(require_agent), session: AsyncSession = Depends(get_session)):
+    from manager.releases.repo import index_file
+    return await index_file(session, True)
+
+
 @router.get("/releases/{release_id}")
 async def download_release(release_id: str, agent=Depends(require_agent)):
     from manager.releases.service import ReleaseError, stored

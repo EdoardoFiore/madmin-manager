@@ -1,9 +1,12 @@
 """
-Releases API (superuser): upload, channel, delete, and the update of an
-instance to a release. The agents download from /agent/releases/<id>
-(agents/router.py).
+Releases API (superuser): upload, channel, delete, the signed release
+index (draft to sign offline, upload) and the update of an instance to a
+release. The agents download from /agent/releases/<id> (agents/router.py),
+the repository from /repo/ (repo.py).
 """
 import asyncio
+import base64
+import binascii
 import json
 import os
 import uuid
@@ -12,6 +15,7 @@ from typing import Optional
 from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
@@ -25,7 +29,7 @@ from manager.agents import protocol
 from manager.agents.dispatcher import check_capability, queue_command
 from manager.instances.router import get_instance_or_404
 from manager.models import Instance, Release
-from . import service
+from . import index as release_index, service
 
 router = APIRouter(prefix="/api", tags=["Releases"])
 
@@ -86,6 +90,46 @@ async def upload(request: Request, session: AsyncSession = Depends(get_session),
     return release_out(row)
 
 
+# --- Signed release index ---
+
+@router.get("/releases/index")
+async def get_index(session: AsyncSession = Depends(get_session),
+                    user: User = Depends(require_permission("manager.view"))):
+    """The index served now (null: none uploaded yet)."""
+    return release_index.summary(await release_index.current(session))
+
+
+@router.get("/releases/index/draft")
+async def get_index_draft(session: AsyncSession = Depends(get_session),
+                          user: User = Depends(require_permission("manager.manage"))):
+    """index.draft.json: to check and sign offline (scripts/sign-index.sh)."""
+    draft = await release_index.draft(session)
+    return Response(json.dumps(draft, indent=2) + "\n", media_type="application/json",
+                    headers={"Content-Disposition": 'attachment; filename="index.draft.json"'})
+
+
+class IndexUpload(BaseModel):
+    # index.json and index.json.sig as signed, base64 (the exact bytes)
+    index_b64: str = Field(max_length=1_500_000)
+    sig_b64: str = Field(max_length=2000)
+
+
+@router.post("/releases/index", status_code=201)
+async def upload_index(body: IndexUpload, session: AsyncSession = Depends(get_session),
+                       user: User = Depends(require_permission("manager.manage"))):
+    try:
+        raw = base64.b64decode(body.index_b64, validate=True)
+        sig = base64.b64decode(body.sig_b64, validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(422, "File non codificati correttamente")
+    keys = (await get_system_settings(session)).release_keys
+    try:
+        row = await release_index.upload(session, raw, sig, keys, user.username)
+    except release_index.IndexRefused as e:
+        raise HTTPException(400, f"Indice rifiutato: {e}")
+    return release_index.summary(row)
+
+
 class ReleasePatch(BaseModel):
     channel: Optional[str] = Field(default=None, pattern="^(candidate|stable)$")
     notes: Optional[str] = Field(default=None, max_length=1000)
@@ -141,7 +185,8 @@ async def update_instance(instance_id: str, body: UpdateIn, session: AsyncSessio
     manifest = json.loads(row.manifest_json)
     if os_id and os_id not in (manifest.get("os") or []):
         raise HTTPException(409, f"Release per {', '.join(manifest.get('os') or [])}, l'istanza è {os_id}")
-    refused = service.not_applicable(manifest, instance.madmin_version)
+    refused = service.not_applicable(manifest, instance.madmin_version) \
+        or await release_index.refusal(session, row.id)
     if refused:
         raise HTTPException(409, f"Release non applicabile: {refused}")
     check_capability(instance, protocol.CMD_UPDATE)
@@ -172,6 +217,9 @@ async def queue_rescue(instance_id: str, body: RescueIn, session: AsyncSession =
         row = await session.get(Release, body.release_id or "")
         if row is None or not service.stored(row.id):
             raise HTTPException(404, "Release non trovata")
+        refused = await release_index.refusal(session, row.id)
+        if refused:
+            raise HTTPException(409, f"Release non applicabile: {refused}")
         action.update(release_id=row.id, sha256=row.sha256)
     instance.rescue_action_json = json.dumps(action)
     session.add(instance)

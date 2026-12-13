@@ -91,8 +91,10 @@ async def _start_target(session, rollout: Rollout, target: RolloutTarget, instan
             target.finished_at = datetime.utcnow()
             session.add(target)
             return
+        from manager.releases.index import refusal
         from manager.releases.service import not_applicable
         refused = not_applicable(json.loads(rel.manifest_json), instance.madmin_version) if rel else ""
+        refused = refused or (await refusal(session, rel.id) if rel else "")
         if refused:
             # The updater would refuse it: not sent, not counted as a failure
             target.status, target.detail = "skipped", f"release non applicabile: {refused}"[:1000]

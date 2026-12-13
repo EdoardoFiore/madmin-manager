@@ -329,6 +329,22 @@ class Release(SQLModel, table=True):
     uploaded_at: datetime = Field(default_factory=datetime.utcnow)
 
 
+class ReleaseIndex(SQLModel, table=True):
+    """A signed release index (protocol "Release index"): index.json as
+    signed offline (its exact bytes, UTF-8 JSON) and its raw Ed25519
+    signature. Uploaded only when one of the settings' release keys verifies
+    it and its serial is higher than every other; the highest is served
+    (/agent/index.json, /repo/index.json)."""
+    __tablename__ = "release_index"
+
+    serial: int = Field(primary_key=True)
+    data: str                                   # index.json
+    sig_b64: str = Field(max_length=200)        # index.json.sig, base64
+    signed_by: str = Field(max_length=100)      # key id (releases.service.load_keys)
+    expires: datetime
+    uploaded_by: str = Field(default="", max_length=100)
+    uploaded_at: datetime = Field(default_factory=datetime.utcnow)
+
 
 class UserSshKey(SQLModel, table=True):
     """A public key a user may get support SSH certificates for. Added (or
