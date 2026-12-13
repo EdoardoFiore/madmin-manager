@@ -8,6 +8,19 @@ All notable changes to MADMIN Manager. Versions follow [Semantic Versioning](htt
 
 Every block of work that is pushed bumps the version (`MANAGER_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. The manager is updated by rerunning `setup-manager.sh` from a checkout of the version (schema steps run at startup). The wire protocol has its own versioning (`docs/PROTOCOL.md`), the MADMIN instances theirs (MADMIN `CHANGELOG.md`).
 
+## [1.22.0] - 2026-12-13
+
+Post-quantum: hybrid release signatures (Ed25519 + ML-DSA) and the TLS key exchange of each instance; the manager on Ubuntu 26.04. Schema step 0016. Pairs with MADMIN 2.52.0 (protocol copy, signing scripts). Rerun `setup-manager.sh` (nginx passes the TLS group of the reports).
+
+### Added
+- Release signing keys may be ML-DSA (ML-DSA-44/65/87, FIPS 204) besides Ed25519 (Settings → Aggiornamenti). A signature file holds one or more signatures (`MADMIN-SIG 1` container, `protocol.check_signatures`): with keys of both algorithms configured, a release and the index are accepted only with a valid signature of each algorithm, so forging one means breaking both. A single Ed25519 signature keeps its raw 64-byte form: existing releases and indexes stay valid.
+- Instance page: Canale TLS, the key exchange group of the agent channel as nginx negotiated it (`X25519MLKEM768` = hybrid post-quantum, `X25519` = classic); dashboard: Canale post-quantum, the online instances with an ML-KEM exchange. In memory only, from the last report (`tls` in `GET /api/instances`).
+- Ubuntu 26.04: install and e2e tests on both 24.04 and 26.04. On 26.04 (OpenSSL 3.5) both nginx servers negotiate X25519MLKEM768 by default with clients that offer it. OPERATIONS: moving the manager to a new machine (backup, restore, new endpoint certificate, Cambia indirizzo del manager), tested from 1.20.0 on 24.04 to 26.04.
+
+### Changed
+- Schema step 0016: `release_index.sig_b64` and `system_settings.release_keys` longer (an ML-DSA-87 signature is 4627 bytes, a public key 2592).
+- Signature files up to 16 KiB (`protocol.SIG_MAX`).
+
 ## [1.21.0] - 2026-12-13
 
 Fixes of a release from the vulnerability scans; one reading of the `canary` label. Pairs with MADMIN 2.51.0 (`build-release.sh`, `sign-release.sh`, `sign-index.sh`).
