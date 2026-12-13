@@ -6,7 +6,9 @@ what must not drift is compared with the state.
 - support: open sessions the instance no longer has are closed (expired);
   the open support request is closed when the customer allowed or refused it;
 - licenses: an active license whose valid token the instance does not hold
-  gets a fresh token, unless an install is on its way or just finished.
+  gets a fresh token, unless an install is on its way or just finished; a
+  license the instance holds that is no longer active here is revoked there
+  (an install delivered late, a revoke lost), unless a revoke is on its way.
 
 Commands (state.commands.running) are followed by dispatcher.deliver at
 every report. A section missing from the state means "unknown" (the agent
@@ -68,9 +70,26 @@ async def _support(instance_id: str, support: dict) -> None:
 
 
 async def _licenses(instance_id: str, installed: set) -> None:
+    from manager.agents.dispatcher import queue_command
     from manager.licenses.service import issue_token
     now = datetime.utcnow()
     async with async_session_maker() as session:
+        if installed:
+            stale = (await session.execute(select(License.id).where(
+                License.instance_id == instance_id, License.active == False,  # noqa: E712
+                License.id.in_(list(installed)),
+            ))).scalars().all()
+            if stale:
+                revoking = (await session.execute(select(Command.args_json).where(
+                    Command.instance_id == instance_id, Command.name == protocol.CMD_LICENSE_REVOKE,
+                    or_(Command.status.in_(("queued", "sent", "running")), Command.finished_at > now - RECENT),
+                ))).scalars().all()
+                for lid in stale:
+                    if any(lid in (args or "") for args in revoking):
+                        continue
+                    logger.info("Instance %s: license %s no longer active, revoked there", instance_id, lid)
+                    await queue_command(session, instance_id, protocol.CMD_LICENSE_REVOKE, {"license_id": lid},
+                                        operator="manager")
         pending = (await session.execute(select(Command.id).where(
             Command.instance_id == instance_id, Command.name == protocol.CMD_LICENSE_INSTALL,
             or_(Command.status.in_(("queued", "sent", "running")), Command.finished_at > now - RECENT),

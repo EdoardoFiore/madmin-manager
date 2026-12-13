@@ -9,7 +9,7 @@ from typing import Iterable, Optional, Tuple
 from sqlalchemy import delete, update
 from sqlmodel import select
 
-from manager.models import (AgentCertificate, Finding, Instance, InstanceAddress, InstanceInventory,
+from manager.models import (AgentCertificate, Command, Finding, Instance, InstanceAddress, InstanceInventory,
                             InventoryChange, License, SupportRequest, SupportSession)
 from manager.agents import protocol
 from manager.agents.registry import registry
@@ -201,6 +201,11 @@ async def revoke_instance(session, instance: Instance, by: str, status: str = "r
     await session.execute(update(License).where(
         License.instance_id == instance.id, License.active == True  # noqa: E712
     ).values(active=False, revoked_at=datetime.utcnow()))
+    # Commands still waiting would reach the instance if it enrolled again
+    await session.execute(update(Command).where(
+        Command.instance_id == instance.id, Command.status.in_(("queued", "sent"))
+    ).values(status="failed", finished_at=datetime.utcnow(), error_code=protocol.ERR_PRECONDITION,
+             error=f"istanza {status}"))
     session.add(instance)
     await revoke_certificates(session, instance.id)
     await close_support_sessions(session, instance.id, by)

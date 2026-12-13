@@ -152,3 +152,36 @@ async def test_license_token_not_listed_in_clear(session):
     su = User(username="su", hashed_password="x", role="superuser", access="rw")
     out = await commands(inst.id, limit=10, session=session, user=su)
     assert out[0]["args"] == {"token": "***"}
+
+
+async def test_leaving_fails_the_commands_still_waiting(session):
+    from manager.instances.service import revoke_instance
+    from manager.models import License
+    inst = await make_instance(session)
+    session.add(License(instance_id=inst.id, feature="x"))
+    await session.commit()
+    cmd = await dispatcher.queue_command(session, inst.id, protocol.CMD_LICENSE_INSTALL, {"token": "t" * 20})
+    await revoke_instance(session, inst, by="instance", status="decommissioned")
+    got = await fresh(session, Command, cmd.id)
+    assert got.status == "failed" and got.error_code == protocol.ERR_PRECONDITION
+    # Enrolled again, it gets nothing from before
+    assert await dispatcher.deliver(session, inst.id, [], []) == []
+
+
+async def test_license_no_longer_active_is_revoked_there(session):
+    from sqlmodel import select
+    from manager.agents.reconcile import reconcile
+    from manager.models import License
+    inst = await make_instance(session)
+    old = License(instance_id=inst.id, feature="x", active=False, revoked_at=datetime.utcnow())
+    session.add(old)
+    await session.commit()
+    await reconcile(inst.id, {"licenses": [old.id, "not-ours"]})
+    rows = (await session.execute(select(Command).where(
+        Command.instance_id == inst.id, Command.name == protocol.CMD_LICENSE_REVOKE))).scalars().all()
+    assert [json.loads(r.args_json) for r in rows] == [{"license_id": old.id}]
+    # Not twice while that one is on its way
+    await reconcile(inst.id, {"licenses": [old.id]})
+    rows = (await session.execute(select(Command).where(
+        Command.instance_id == inst.id, Command.name == protocol.CMD_LICENSE_REVOKE))).scalars().all()
+    assert len(rows) == 1
