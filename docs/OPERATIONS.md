@@ -46,6 +46,18 @@ sudo bash scripts/manager-restore.sh --in /root/manager.bak --passphrase-file /r
 
 The archive holds the database, `DATA_DIR` (CA keys, release files, instance backups) and `SECRET_KEY`: whoever has it and the passphrase controls every instance. The instances report again by themselves after a restore (same CA, same address). Losing `SECRET_KEY` makes the PKI and the backup passphrases unreadable: keep a backup offline.
 
+### Moving the manager to a new machine (for example Ubuntu 24.04 → 26.04)
+
+The old manager keeps running until every instance has moved; nothing is upgraded in place.
+
+1. New VM (Ubuntu 26.04): `setup-manager.sh` with its own `--host/--ip` and `--ui-allow`.
+2. Old manager: `manager-backup.sh` (with the instance backups); copy the archive and the passphrase file to the new VM; there `manager-restore.sh -y`. The schema steps run at the first start (the archive may come from an older version).
+3. New VM, as `madmin-manager` in `backend/`: `python -m manager.pki server-cert --host <new name> --ip <new address>` (same CA, so the instances trust it), `python -m core.settings agent-url https://<new address>:8443`, `systemctl reload nginx`.
+4. Old manager: instance page → Cambia indirizzo del manager (one instance first), then `POST /api/instances/relocate` for all, with the new URL. Each instance checks the new address, reports there and keeps it only if it answers ("Manager: now reporting to ..." in its log). The command stays "inviato" on the old manager: its result goes to the new one, which does not know it.
+5. When every instance reports to the new manager, switch the old one off (keep it a few days, unchanged, as the rollback).
+
+Tested 2026-12-13: 1.20.0 on 24.04 → 1.22.0 on 26.04 (schema 15 → 16), one instance moved, hybrid TLS on the agent channel.
+
 ### Users
 
 - Superusers only: support, enrollment, releases, updates and OS actions, rollouts of those, settings, logs. Every superuser should have TOTP (support needs it).
@@ -140,7 +152,8 @@ At most 4 open sessions per user. The sshd log of the instance names the user an
 
 ## 4. Keys and certificates
 
-- Release signing keys: two Ed25519 keys (vault + second method). Rotation: ship the new public key in a release signed by the old one (`scripts/release-keys/`), then sign with the new one.
+- Release signing keys: Ed25519 and ML-DSA (FIPS 204), each with a vault copy and a second method. With keys of both algorithms in Settings → Aggiornamenti, a release and the index need a valid signature of each algorithm (hybrid: forging one needs to break both). Rotation: ship the new public key in a release signed by the old one (`scripts/release-keys/`), then sign with the new one.
+- Post-quantum status: TLS on both nginx servers uses OpenSSL's defaults, which on Ubuntu 26.04 (OpenSSL 3.5) put the hybrid group X25519MLKEM768 first; on 24.04 (OpenSSL 3.0) the exchange is classic X25519. The group of each instance's agent channel is shown on its page (Canale TLS) and counted on the dashboard (Canale post-quantum): it is hybrid only when both the manager and the instance run OpenSSL 3.5+. The CA, the server and agent certificates are still ECDSA/Ed25519: authentication is not exposed to "record now, decrypt later", key exchange is.
 - Manager CA rotation: `python -m manager.pki rotate-ca status|prepare|activate|retire` (see `PROTOCOL.md`, CA rotation).
 - Manager address change: instance page → Cambia indirizzo (keep the old address reachable until it is confirmed).
 

@@ -6,7 +6,7 @@ Run only in GitHub Actions, never on a workstation or on the test server.
 |---|---|---|
 | `unit/` | pure code: protocol, report input checks, registry, PKI (temporary DATA_DIR), validators, release checks, secrets and tokens | `ci.yml` (Python 3.12 with the lock, 3.14 without) |
 | `db/` | the backend against PostgreSQL 16: schema steps (idempotent, 0011 from a 1.12 schema), command delivery, agent authentication, scope, `POST /agent/report` through the app | `ci.yml` |
-| `e2e/` | `setup-manager.sh` on a clean Ubuntu 24.04 runner: units and sandbox, file modes, what nginx exposes on each port, every GET route with each role, the agent protocol through nginx with a fake agent (enrollment pinned by the token, reports over mTLS, commands, session channel, rate limit, suspension, revocation), provisioning API keys, the update path | `e2e.yml` |
+| `e2e/` | `setup-manager.sh` on clean Ubuntu 24.04 and 26.04 runners: units and sandbox, file modes, what nginx exposes on each port, every GET route with each role, the agent protocol through nginx with a fake agent (enrollment pinned by the token, reports over mTLS, commands, session channel, rate limit, suspension, revocation), provisioning API keys, the update path | `e2e.yml` |
 | `frontend/` | Playwright on the SPA of the installed manager (after `e2e/`): login with 2FA, every menu route and the instance tabs without errors or CSP violations | `e2e.yml` |
 
 `ci.yml` also checks that `backend/manager/agents/protocol.py` is identical to MADMIN's

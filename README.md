@@ -7,7 +7,7 @@ Gestione centralizzata delle istanze MADMIN: inventario, backup, accesso di supp
 
 ## Requisiti
 
-- Ubuntu 24.04, accesso root
+- Ubuntu 26.04 (consigliato: TLS ibrido post-quantum X25519MLKEM768 su entrambe le porte) o 24.04, accesso root
 - Un nome DNS e/o un indirizzo IP con cui le istanze raggiungono il manager
 - Porte in ingresso:
 

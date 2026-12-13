@@ -1,4 +1,4 @@
-"""The installation itself (setup-manager.sh on a clean Ubuntu 24.04 runner):
+"""The installation itself (setup-manager.sh on clean Ubuntu 24.04 and 26.04 runners):
 units, the unprivileged service, file modes, what nginx exposes on the two
 ports, the keys at rest."""
 import re

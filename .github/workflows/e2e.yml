@@ -1,6 +1,6 @@
 name: e2e
 
-# Full install on a clean Ubuntu 24.04 runner, then tests against the
+# Full install on clean Ubuntu 24.04 and 26.04 runners, then tests against the
 # running system: tests/e2e (install, API, permissions, the agent protocol
 # through nginx with a fake agent, the update path) and tests/frontend
 # (Playwright on the SPA behind nginx).
@@ -27,7 +27,13 @@ env:
 
 jobs:
   install-and-test:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # 24.04: OpenSSL 3.0, classic TLS key exchange; 26.04: OpenSSL 3.5,
+        # hybrid post-quantum (X25519MLKEM768) on both nginx servers
+        os: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -74,6 +80,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ failure() }}
         with:
-          name: e2e-results
+          name: e2e-results-${{ matrix.os }}
           path: /tmp/e2e-results
           retention-days: 7
