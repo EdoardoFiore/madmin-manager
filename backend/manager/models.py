@@ -332,6 +332,9 @@ class Release(SQLModel, table=True):
     # until then (they honour it at most UPDATE_HOLD_MAX_DAYS after publication)
     hold_until: Optional[datetime] = Field(default=None)
     hold_by: str = Field(default="", max_length=100)
+    # When the automatic suspension held it (releases/autohold.py): once per
+    # release, an operator's Riprendi is not overridden
+    auto_hold_at: Optional[datetime] = Field(default=None)
 
 
 class ReleaseIndex(SQLModel, table=True):

@@ -88,6 +88,15 @@ class SystemSettings(SQLModel, table=True):
     # instances are spread over this many rings, one night apart; ring 0 is
     # the instances labelled canary
     update_rings: int = Field(default=4)
+    # Automatic suspension: a release is held (hold_by "auto") when at least
+    # this share of the instances of rings 0-1 that tried it rolled back or
+    # failed. 0 = never
+    update_auto_hold_percent: int = Field(default=10)
+
+    # Who may download from /repo/ (signed index and releases):
+    # registered = a certificate of this manager (enrolled, or disconnected
+    # keeping the updates); public = anyone, standalone instances included
+    repo_access: str = Field(default="registered", max_length=12)
 
     updated_at: Optional[str] = Field(default=None)
 
@@ -133,6 +142,22 @@ class SystemSettingsUpdate(SQLModel):
     autoupdate_tz: Optional[str] = None
     autoupdate_randomize: Optional[int] = None
     update_rings: Optional[int] = None
+    update_auto_hold_percent: Optional[int] = None
+    repo_access: Optional[str] = None
+
+    @field_validator("update_auto_hold_percent")
+    @classmethod
+    def _auto_hold(cls, v):
+        if v is not None and not 0 <= v <= 100:
+            raise ValueError("Sospensione automatica: 0-100 %")
+        return v
+
+    @field_validator("repo_access")
+    @classmethod
+    def _repo_access(cls, v):
+        if v is not None and v not in ("registered", "public"):
+            raise ValueError("Accesso al repository: registered o public")
+        return v
 
     @field_validator("update_rings")
     @classmethod
