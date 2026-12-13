@@ -420,12 +420,11 @@ async def test_failures_in_the_first_rings_hold_the_release(client, session, age
     report.invalidate_config()
     last = {"release_id": "9.2.0+bad", "reason": "security", "at": 1765000000, "result": "started"}
     await post(client, pem, body(inst, state={"autoupdate": {"planned": None, "last": last}}))
-    assert (await session.get(Release, "9.2.0+bad")).hold_until is None
+    assert (await fresh(session, Release, "9.2.0+bad")).hold_until is None
 
     last = {**last, "result": "rolled_back"}
     await post(client, pem, body(inst, state={"autoupdate": {"planned": None, "last": last}}))
-    session.expire_all()
-    rel = await session.get(Release, "9.2.0+bad")
+    rel = await fresh(session, Release, "9.2.0+bad")
     assert rel.hold_by == "auto" and rel.hold_until is not None and rel.auto_hold_at is not None
     a = (await post(client, pem, body(inst, state={"autoupdate": {"planned": None, "last": last}}))).json()
     assert a["updates"]["hold"] == ["9.2.0+bad"]
@@ -436,9 +435,9 @@ async def test_failures_in_the_first_rings_hold_the_release(client, session, age
     await session.commit()
     last = {**last, "at": 1765000100, "result": "failed"}
     await post(client, pem, body(inst, state={"autoupdate": {"planned": None, "last": last}}))
-    session.expire_all()
-    assert (await session.get(Release, "9.2.0+bad")).hold_until is None
-    await session.delete(await session.get(Release, "9.2.0+bad"))
+    rel = await fresh(session, Release, "9.2.0+bad")
+    assert rel.hold_until is None
+    await session.delete(rel)
     row = await _instance(session, inst.id)
     row.labels_json = "{}"
     session.add(row)
