@@ -8,7 +8,9 @@ Daily look at the certificates nginx serves (manager.pki, manager.uicert):
   file, and a reload is asked for while they differ (also after a manual
   `pki server-cert` nobody reloaded nginx for). An e-mail if it does not take;
 - what does not renew by itself gets an e-mail near its end: the CA (rotate-ca,
-  see pki.py) and a certificate of the UI installed from Settings.
+  see pki.py), a certificate of the UI installed from Settings, and the signed
+  release index (signed offline: expired, the instances stop installing from
+  this manager).
 """
 import asyncio
 import logging
@@ -58,12 +60,28 @@ async def check_once() -> None:
                "Non si rinnova da solo: caricare il nuovo in Impostazioni > Certificato della UI.")
 
 
+async def check_index() -> None:
+    from core.database import async_session_maker
+    from manager.releases import index as release_index
+    async with async_session_maker() as session:
+        left = await release_index.check_expiry(session)
+    if left is None:
+        return
+    when = f"scade tra {left} giorni" if left > 0 else "è scaduto"
+    notify("release", "index-expiry", f"L'indice firmato delle release {when}",
+           f"L'indice delle release {when}. Va firmato di nuovo sulla macchina offline: Release > Indice firmato > "
+           "Esporta bozza, poi bash scripts/sign-index.sh index.draft.json <chiave> e Carica indice firmato "
+           "(o insieme alla prossima release: sign-release.sh --index). Scaduto, le istanze non installano "
+           "più release da questo manager.")
+
+
 async def watch_task() -> None:
     while True:
-        try:
-            await check_once()
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("Certificate check error")
+        for check in (check_once, check_index):
+            try:
+                await check()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Certificate / index check error")
         await asyncio.sleep(INTERVAL)

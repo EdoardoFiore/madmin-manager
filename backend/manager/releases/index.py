@@ -3,11 +3,16 @@ The signed release index (protocol "Release index").
 
 The manager never signs it: it exports a draft (the entries of the current
 index, the stored releases not in it, serial + 1, expiry in
-INDEX_VALIDITY_DAYS), the operator checks and signs it offline
-(madmin scripts/sign-index.sh) and uploads index.json + index.json.sig. The
+INDEX_VALIDITY_DAYS; with a release promoted to stable or withdrawn when
+asked), the operator signs it offline (madmin scripts/sign-release.sh
+--index adds a new release to it, scripts/sign-index.sh signs it as it is)
+and uploads index.json + index.json.sig, with the release or alone. The
 upload is refused unless one of the settings' release keys verifies it, its
 serial is higher than the current one and it is not expired. The instances
 check it again with their own keys: the manager is a mirror.
+
+Once there is an index, it says the channel of a release: the upload copies
+it to Release.channel, and the channel changes only through a new index.
 """
 import base64
 import json
@@ -91,6 +96,12 @@ async def upload(session: AsyncSession, raw: bytes, sig: bytes, keys_pem: str, b
                        expires=datetime.fromtimestamp(protocol.iso_time(index["expires"]), timezone.utc)
                        .replace(tzinfo=None))
     session.add(row)
+    # The index decides the channel of the releases it lists
+    channels = {e["release_id"]: e["channel"] for e in index["releases"]}
+    for rel in (await session.execute(select(Release).where(Release.id.in_(list(channels))))).scalars():
+        if rel.channel != channels[rel.id]:
+            rel.channel = channels[rel.id]
+            session.add(rel)
     try:
         await session.commit()
     except IntegrityError:
@@ -99,30 +110,49 @@ async def upload(session: AsyncSession, raw: bytes, sig: bytes, keys_pem: str, b
     return row
 
 
-async def draft(session: AsyncSession) -> dict:
-    """The next index to sign: the current entries (channel from the
-    release as set here), then the stored releases not listed yet."""
+async def draft(session: AsyncSession, promote: Optional[str] = None, withdraw: Optional[str] = None) -> dict:
+    """The next index to sign: the current entries, then the stored releases
+    not listed yet (candidate); `promote` made stable, `withdraw` withdrawn."""
     cur = await current(session)
     previous = parsed(cur)["releases"] if cur else []
     rows = {r.id: r for r in (await session.execute(select(Release))).scalars().all()}
     entries = []
     for e in previous:
-        r = rows.pop(e["release_id"], None)
-        if r is not None and r.sha256 == e["file_sha256"]:
-            e = {**e, "channel": r.channel}
+        rows.pop(e["release_id"], None)
         entries.append(e)
     for r in sorted(rows.values(), key=lambda r: r.uploaded_at):
         if not service.stored(r.id) or not r.id.startswith(r.version):
             continue
         entries.append({
             "release_id": r.id, "version": r.version, "file_sha256": r.sha256, "file_size": r.size,
+            # as set here before the first index; candidate for an upload since
             "channel": r.channel, "security": "none", "fixes": [], "published_at": _utc_iso(r.uploaded_at),
             "supported_until": (r.uploaded_at + DEFAULT_SUPPORT).date().isoformat(), "withdrawn": False,
         })
+    for wanted, change in ((promote, {"channel": "stable"}), (withdraw, {"withdrawn": True})):
+        if not wanted:
+            continue
+        found = [i for i, e in enumerate(entries) if e["release_id"] == wanted]
+        if not found:
+            raise IndexRefused(f"release {wanted} non presente: caricarla prima")
+        entries[found[0]] = {**entries[found[0]], **change}
     now = datetime.now(timezone.utc)
     return {"format": protocol.INDEX_FORMAT, "serial": (cur.serial if cur else 0) + 1,
             "issued_at": _utc_iso(now), "expires": _utc_iso(now + timedelta(days=protocol.INDEX_VALIDITY_DAYS)),
             "releases": entries[-protocol.INDEX_RELEASES_MAX:]}
+
+
+# Days left at which an e-mail reminds to sign a new index (the check is daily)
+EXPIRY_WARN = (30, 14, 7, 3, 1)
+
+
+async def check_expiry(session: AsyncSession) -> Optional[int]:
+    """Days left of the current index when an e-mail is due (certwatch), else None."""
+    row = await current(session)
+    if row is None:
+        return None
+    left = int((protocol.iso_time(parsed(row)["expires"]) - datetime.now(timezone.utc).timestamp()) // 86400)
+    return left if left in EXPIRY_WARN or left <= 0 else None
 
 
 def summary(row: Optional[ReleaseIndex]) -> Optional[dict]:

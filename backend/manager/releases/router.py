@@ -100,10 +100,16 @@ async def get_index(session: AsyncSession = Depends(get_session),
 
 
 @router.get("/releases/index/draft")
-async def get_index_draft(session: AsyncSession = Depends(get_session),
+async def get_index_draft(promote: Optional[str] = None, withdraw: Optional[str] = None,
+                          session: AsyncSession = Depends(get_session),
                           user: User = Depends(require_permission("manager.manage"))):
-    """index.draft.json: to check and sign offline (scripts/sign-index.sh)."""
-    draft = await release_index.draft(session)
+    """index.draft.json, to sign offline: with a new release by
+    sign-release.sh --index, as it is by sign-index.sh. promote / withdraw:
+    that release made stable / withdrawn in the draft."""
+    try:
+        draft = await release_index.draft(session, promote=promote, withdraw=withdraw)
+    except release_index.IndexRefused as e:
+        raise HTTPException(409, str(e))
     return Response(json.dumps(draft, indent=2) + "\n", media_type="application/json",
                     headers={"Content-Disposition": 'attachment; filename="index.draft.json"'})
 
@@ -141,6 +147,9 @@ async def patch_release(release_id: str, body: ReleasePatch, session: AsyncSessi
     row = await session.get(Release, release_id)
     if row is None:
         raise HTTPException(404, "Release non trovata")
+    if body.channel is not None and body.channel != row.channel and await release_index.current(session):
+        raise HTTPException(409, "Con un indice firmato il canale si cambia firmando un nuovo indice "
+                                 "(Promuovi: bozza, firma, carica)")
     for k, v in body.model_dump(exclude_unset=True).items():
         if v is not None:
             setattr(row, k, v)
