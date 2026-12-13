@@ -7,7 +7,7 @@ from typing import List
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings
 
-MANAGER_VERSION = "1.14.0"
+MANAGER_VERSION = "1.15.0"
 
 
 class Settings(BaseSettings):

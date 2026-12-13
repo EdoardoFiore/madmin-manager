@@ -8,6 +8,12 @@ All notable changes to MADMIN Manager. Versions follow [Semantic Versioning](htt
 
 Every block of work that is pushed bumps the version (`MANAGER_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. The manager is updated by rerunning `setup-manager.sh` from a checkout of the version (schema steps run at startup). The wire protocol has its own versioning (`docs/PROTOCOL.md`), the MADMIN instances theirs (MADMIN `CHANGELOG.md`).
 
+## [1.15.0] - 2026-12-13
+
+### Changed
+- The reason of a support access is given once. The customer's consent carries one (MADMIN 2.45.0: prefilled with the operator's request, or written by the customer when consenting on their own), kept from the report with the consent. Opening UI or SSH access under it fills the reason in: the field is optional and prefilled, required only when the consent has none (for example «sempre consentita»); 422 before the 2FA code otherwise.
+- The instance's support state (`support.reason`) carries the consent's reason.
+
 ## [1.14.0] - 2026-12-12
 
 Support access only with the customer's consent, no restore from the manager. Needs MADMIN 2.44.0 on the instances for support (`support.ui.open` and `support.ssh.grant` at version 2): an older instance is refused with 409.
