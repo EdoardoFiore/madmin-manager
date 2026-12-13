@@ -161,9 +161,16 @@ async def patch_release(release_id: str, body: ReleasePatch, session: AsyncSessi
 @router.delete("/releases/{release_id}", status_code=204)
 async def delete_release(release_id: str, session: AsyncSession = Depends(get_session),
                          user: User = Depends(require_permission("manager.manage"))):
+    """The file and the row. The signed index keeps listing it (the
+    instances running it keep its end of support), but nobody can install
+    it any more; the newest stable of the index is refused: the instances
+    update to it (publish a newer one, or withdraw it, first)."""
     row = await session.get(Release, release_id)
     if row is None:
         raise HTTPException(404, "Release non trovata")
+    if release_index.newest_stable(await release_index.current(session)) == release_id:
+        raise HTTPException(409, "È la release stable più recente dell'indice firmato: le istanze si aggiornano "
+                                 "a questa. Pubblicane una più nuova o ritirala prima di eliminarla")
     await session.delete(row)
     await session.commit()
     service.remove_file(release_id)

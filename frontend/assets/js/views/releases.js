@@ -59,7 +59,8 @@ function indexCard(idx, manage) {
                 <td class="small" title="${escapeHtml(r.fixes.map(f => `${f.id} (${f.component}, ${f.severity})`).join('\n'))}">${r.fixes.length || '-'}</td>
                 <td class="small">${day(r.published_at)}</td>
                 <td class="small">${day(r.supported_until)}</td>
-                <td>${r.withdrawn ? '<span class="badge bg-secondary-lt">ritirata</span>' : ''}</td>
+                <td>${r.withdrawn ? '<span class="badge bg-secondary-lt">ritirata</span>' : ''}
+                    ${r.stored ? '' : '<span class="badge bg-warning-lt" title="Elencata nell\'indice firmato, ma il file non è più sul manager: non installabile. Ricaricando lo stesso file torna disponibile.">file eliminato</span>'}</td>
             </tr>`).join('') || '<tr><td colspan="7" class="text-muted">Indice vuoto</td></tr>'}</tbody>
         </table></div>
     </div>`;
@@ -210,10 +211,13 @@ const actions = {
         catch (e) { showToast(e.message, 'error'); }
     },
     releaseDelete: async (id) => {
+        const listed = currentIndex?.releases.find(e => e.release_id === id);
         if (!await confirmAction({ title: 'Elimina release', icon: 'ti-trash', confirmText: 'Elimina',
             intro: `Eliminare <span class="font-monospace">${escapeHtml(id)}</span>?`,
             items: [['ti-check', 'Le istanze che la usano non ne risentono.'],
-                    ['ti-ban', 'Non sarà più installabile né usabile dal rescue.']] })) return;
+                    ['ti-ban', 'Non sarà più installabile né usabile dal rescue.'],
+                    listed && !listed.withdrawn ? ['ti-list-check', 'Resta elencata nell\'indice firmato (le istanze che la usano ne conoscono la fine del supporto). Se è difettosa, ritirala invece di eliminarla.'] : null,
+                    listed ? ['ti-upload', 'Ricaricando lo stesso file torna installabile, senza firmare un nuovo indice.'] : null] })) return;
         try { await apiDelete(`/releases/${encodeURIComponent(id)}`); render(containerEl); }
         catch (e) { showToast(e.message, 'error'); }
     },

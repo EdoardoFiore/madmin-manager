@@ -155,13 +155,37 @@ async def check_expiry(session: AsyncSession) -> Optional[int]:
     return left if left in EXPIRY_WARN or left <= 0 else None
 
 
+def newest_stable(row: Optional[ReleaseIndex]) -> Optional[str]:
+    """The release the instances update to: the newest stable the index
+    lists and has not withdrawn."""
+    if row is None:
+        return None
+    best = None
+    for e in parsed(row)["releases"]:
+        if e["channel"] == "stable" and not e["withdrawn"]:
+            key = (service.semver(e["version"]), e["published_at"])
+            if best is None or key > best[0]:
+                best = (key, e["release_id"])
+    return best[1] if best else None
+
+
 def summary(row: Optional[ReleaseIndex]) -> Optional[dict]:
     if row is None:
         return None
     index = parsed(row)
+    for e in index["releases"]:
+        # the file is still on this manager (deleted: listed, not installable)
+        e["stored"] = bool(_stored(e["release_id"]))
     return {"serial": row.serial, "issued_at": index["issued_at"], "expires": index["expires"],
             "expired": protocol.index_expired(index), "signed_by": row.signed_by, "uploaded_by": row.uploaded_by,
             "uploaded_at": row.uploaded_at, "releases": index["releases"]}
+
+
+def _stored(release_id: str) -> Optional[str]:
+    try:
+        return service.stored(release_id)
+    except service.ReleaseError:
+        return None
 
 
 async def refusal(session: AsyncSession, release_id: str) -> str:

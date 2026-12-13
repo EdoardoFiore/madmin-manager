@@ -162,3 +162,23 @@ async def test_no_index_yet_is_404(client, session, monkeypatch):
     _, pem, _ = await enrolled(session)
     assert (await client.get("/agent/index.json", headers=cert_headers(pem))).status_code == 404
     assert os.path.isdir(releases.releases_dir())
+
+
+async def test_delete_keeps_the_entry_but_not_the_newest_stable(session):
+    from fastapi import HTTPException
+    from manager.releases.router import delete_release
+    old = await store_release(session, b"old stable")
+    new = await store_release(session, b"new stable")
+    versions = sorted([old, new], key=lambda r: releases.semver(r.version))
+    old, new = versions
+    # same version possible (random ids): the later publication wins then
+    await upload(session, entry(old.id, b"old stable"), entry(new.id, b"new stable", published_at=iso(-0.5)))
+    row = await release_index.current(session)
+    assert release_index.newest_stable(row) == new.id
+    with pytest.raises(HTTPException) as e:
+        await delete_release(new.id, session=session, user=None)
+    assert e.value.status_code == 409
+    await delete_release(old.id, session=session, user=None)
+    listed = {e["release_id"]: e for e in release_index.summary(row)["releases"]}
+    assert listed[old.id]["stored"] is False and listed[new.id]["stored"] is True
+    assert await release_index.refusal(session, old.id) == ""      # listed: the 404 comes from the missing file
