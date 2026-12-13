@@ -133,8 +133,12 @@ def _autoupdate(raw) -> Optional[dict]:
 
 def is_canary(instance) -> bool:
     """The label canary (any value but empty, 0, false, no): ring 0."""
+    return canary_label(instance.labels_json)
+
+
+def canary_label(labels_json: str) -> bool:
     try:
-        labels = json.loads(instance.labels_json or "{}")
+        labels = json.loads(labels_json or "{}")
     except ValueError:
         return False
     value = labels.get("canary") if isinstance(labels, dict) else None
@@ -386,6 +390,7 @@ async def report(request: Request, session: AsyncSession = Depends(get_session))
     reconcile_due = state_digest != st.state_digest or now - st.reconciled_at > RECONCILE_EVERY
     update = state.get("update") if isinstance(state.get("update"), dict) else None
     kernel = state.get("kernel") if isinstance(state.get("kernel"), dict) else None
+    auto_failed = None
     if reconcile_due:
         trusted = state.get("ca")
         if isinstance(trusted, list):
@@ -400,6 +405,8 @@ async def report(request: Request, session: AsyncSession = Depends(get_session))
             auto_json = json.dumps(auto, sort_keys=True)
             if auto_json != instance.autoupdate_json:
                 instance.autoupdate_json = auto_json
+                from manager.releases.autohold import failed_release
+                auto_failed = failed_release(auto)
         if update is not None:
             update_json = json.dumps(update)[:8000]
             if update_json != instance.update_json:
@@ -415,6 +422,12 @@ async def report(request: Request, session: AsyncSession = Depends(get_session))
             st.state_digest, st.reconciled_at = state_digest, now
         except Exception:
             logger.exception("Instance %s: state not reconciled", instance.id)
+    if auto_failed:
+        try:
+            from manager.releases import autohold
+            await autohold.check(session, auto_failed)
+        except Exception:
+            logger.exception("Release %s: automatic suspension not checked", auto_failed)
     if facts is not None and not presence:
         await _facts_arrived(session, instance, facts)
 
