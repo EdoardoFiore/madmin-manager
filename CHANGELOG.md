@@ -8,6 +8,17 @@ All notable changes to MADMIN Manager. Versions follow [Semantic Versioning](htt
 
 Every block of work that is pushed bumps the version (`MANAGER_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. The manager is updated by rerunning `setup-manager.sh` from a checkout of the version (schema steps run at startup). The wire protocol has its own versioning (`docs/PROTOCOL.md`), the MADMIN instances theirs (MADMIN `CHANGELOG.md`).
 
+## [1.19.0] - 2026-12-13
+
+Automatic updates of the instances (MADMIN 2.49.0). Schema step 0014.
+
+### Added
+- Answer to every report: `updates {ring, hold}` (protocol "Automatic updates"). Instances labelled `canary` are ring 0 (the first night after a release), the others spread over the other rings, one night apart.
+- Setting **Turni** (`update_rings`, 1–8, default 4) in Impostazioni → Aggiornamenti.
+- **Release → Sospendi diffusione** (1–7 days) and **Riprendi**: the instances do not install that release automatically meanwhile (at most 7 days after its publication). API `PUT/DELETE /api/releases/{id}/hold`.
+- `report.state.autoupdate` stored on the instance (`Instance.autoupdate_json`) and shown in its detail ("Aggiornamento automatico").
+- Docs: PROTOCOL "Automatic updates".
+
 ## [1.18.1] - 2026-12-13
 
 ### Fixed
