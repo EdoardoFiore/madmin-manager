@@ -139,6 +139,7 @@ Answer (manager → agent, HTTP 200):
 | `support_request`? | {`id`, `operator`, `reason`, `kinds` [`ui`\|`ssh`], `expires_at`}: an operator asks the customer for support access (below) |
 | `update_confirm`? | release id: the update being verified reached the manager |
 | `kernel_confirm`? | kernel release: the kernel on trial came up and reached the manager |
+| `updates`? | {`ring`, `hold` [release ids]}: automatic updates (below) |
 | `ca_bundle`? | PEM, during a CA rotation, while the instance does not trust the new CA |
 
 Refusals:
@@ -166,7 +167,9 @@ Refusals:
   "update": {"update_id": "...", "release_id": "1.3.0+abc", "from_release": "1.2.0+def", "step": "health",
              "result": "running | verifying | ok | rolled_back | failed", "detail": "...", "updated_at": "...",
              "log_tail": "... (rolled_back / failed only)"},
-  "kernel": {"kernel": "...", "previous": "...", "result": "pending | confirmed | failed", "...": "..."}
+  "kernel": {"kernel": "...", "previous": "...", "result": "pending | confirmed | failed", "...": "..."},
+  "autoupdate": {"planned": {"release_id": "...", "reason": "security | eol", "at": "<ISO>"} | null,
+                 "last": {"release_id": "...", "reason": "...", "at": <unix>, "result": "started | ok | rolled_back | failed"} | null}
 }
 ```
 
@@ -176,6 +179,7 @@ Refusals:
 - `ca`: the CAs the agent trusts, stored by the manager (readiness of a CA rotation).
 - `kernel`: the kernel trial (`/opt/madmin/state/kernel-trial.json`). When `result` is `pending` and the stored `facts.kernel` is the trial kernel, the answer carries `kernel_confirm`: the agent makes it the GRUB default (`madmin-update kernel-confirm`). Without a confirmation within 15 minutes of the boot, `madmin-boot-check.timer` reboots into the previous kernel. An instance without a manager confirms it locally (MADMIN healthy and the interfaces that were up before the reboot up again for 5 minutes).
 - `update`: the journal of the updater (`/opt/madmin/state/update.json`). When `result` is `verifying` the answer carries `update_confirm` with the `release_id`: the agent writes it to `state/update-confirm` and the updater's health gate can pass. A new release that cannot reach the manager is therefore rolled back.
+- `autoupdate`: the automatic update the instance planned and the last one (Automatic updates), stored on the instance (`Instance.autoupdate_json`) and shown in its detail.
 - A missing section means "unknown": the manager does nothing for it.
 
 ### Agent settings
@@ -320,6 +324,22 @@ The manager distributes a **signed release index** (`protocol.py`, "Release inde
 - `/repo/` on the agent server (full certificate, or one of scope `repo` of a `disconnected` instance): `GET /repo/index.json`, `GET /repo/index.json.sig`, `GET /repo/releases/<release_id>.release` (only a release the current index lists and has not withdrawn), `POST /repo/renew {csr}` → `{cert_pem}` (scope `repo` only: a new repository certificate; the previous one stays valid until it expires). Rate-limited per address; not reachable through the UI server.
 
 The agent fetches the index every 6 hours, verifies it with its own release keys (never because of the server) and ignores a serial lower than the one it holds. The `madmin.update` command and the rescue put it next to the release and `madmin-update --index --from-repo` checks, as root, before the archive is opened: the whole file's size and sha256 against an entry, not withdrawn, a candidate only on instances whose `/etc/madmin/channel` says so, the serial not lower than the last accepted, the index not expired. Once an instance has accepted an index, a release from a repository without one is refused. The manager refuses (409) to send an update or a rescue install of a release the current index does not list or has withdrawn.
+
+## Automatic updates
+
+An instance with a repository (managed, presence, disconnected) installs by itself, from the signed index:
+
+- **security**: the newest release with `security` ≠ `none` it may install (listed, not withdrawn, newer than its own, of its channel), in the first night window on or after `published_at` + `ring` days;
+- **end of support**: from `supported_until` + 14 days (`EOL_GRACE_DAYS`), the newest release it may install, in the first window on or after that date + `ring` days. The customer can postpone it once per release by 14 days (`EOL_POSTPONE_DAYS`), from 30 days before `supported_until` (`EOL_WARN_DAYS`, when the instance starts warning).
+
+The night window is the time of the instance's automatic OS updates (the `apt-daily-upgrade` drop-in the manager writes, 03:00 local time without one) plus 0–59 minutes derived from the instance and release ids. A window missed by more than 6 hours (the machine was off) moves to the next night, never to the middle of the day. A release that failed or was rolled back is not tried again; a release the repository does not serve (404) is skipped for a day. The installation is the one of `madmin.update` (`madmin-update --index --from-repo`, the health gate waits for `update_confirm`).
+
+The answer to every report carries `updates` {`ring`, `hold`}:
+
+- `ring`: `protocol.update_ring(instance_id, rings, canary)`: 0 for instances with the label `canary` (any value but empty, `0`, `false`, `no`), the others spread over 1 … `rings` − 1 (setting `update_rings`, 1–8, default 4). An instance without it (disconnected, older manager) uses `update_ring(instance_id)`.
+- `hold`: releases on hold ("Sospendi diffusione", `PUT /api/releases/{id}/hold {days 1–7}`): not installed automatically while listed, and never longer than `UPDATE_HOLD_MAX_DAYS` (7) after their `published_at`: a hold delays a security fix, it cannot stop it. Rollouts and the update of a single instance are not affected.
+
+The customer can also install a newer release of the index at once, or upload a signed `.release` (installed like by hand: no index, a health gate that does not wait for the manager), from MADMIN.
 
 ## CA rotation
 
