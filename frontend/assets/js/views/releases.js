@@ -2,8 +2,10 @@
  * MADMIN Manager - Releases: signed MADMIN releases the instances update to.
  * The manager stores and distributes them; each instance checks the
  * signature with its own keys before installing (madmin-update).
+ * The signed release index lists what the instances may install from here:
+ * exported as a draft, signed offline (scripts/sign-index.sh), uploaded.
  */
-import { apiFetch, apiGet, apiPatch, apiDelete, _extractDetail } from '../api.js';
+import { apiFetch, apiGet, apiPost, apiPatch, apiDelete, _extractDetail } from '../api.js';
 import { escapeHtml, showToast, confirmDialog, actionAttrs, registerActions } from '../utils.js';
 import { checkPermission, setPageActions } from '../app.js';
 import { fmtDate, formModal, field, notice, confirmAction } from './manager-common.js';
@@ -16,6 +18,59 @@ const channelBadge = (c) => c === 'stable'
 
 const mb = (n) => `${(n / 1048576).toFixed(1)} MB`;
 
+// A date (YYYY-MM-DD) or an ISO time, as a day
+const day = (v) => {
+    if (!v) return '-';
+    const d = new Date(/^\d{4}-\d\d-\d\d$/.test(v) ? `${v}T00:00:00Z` : v);
+    return isNaN(d) ? '-' : d.toLocaleDateString('it-IT');
+};
+
+const SECURITY = { high: ['bg-orange-lt', 'sicurezza'], critical: ['bg-red-lt', 'critica'] };
+
+function indexCard(idx, manage) {
+    const actions = manage ? `<div class="btn-list">
+        <button class="btn btn-sm btn-outline-secondary" ${actionAttrs('indexDraft')}><i class="ti ti-download me-1"></i>Esporta bozza</button>
+        <button class="btn btn-sm btn-primary" ${actionAttrs('indexUpload')}><i class="ti ti-upload me-1"></i>Carica indice firmato</button>
+    </div>` : '';
+    if (!idx) {
+        return `<div class="card mb-3">
+            <div class="card-header"><h3 class="card-title">Indice firmato</h3><div class="card-actions">${actions}</div></div>
+            <div class="card-body small text-secondary">Nessun indice caricato: le istanze accettano ancora le release dal
+                manager senza indice. Da quando ne accettano uno, installano solo le release che elenca (dimensione e sha256
+                controllati prima di aprire il file), mai una ritirata né un indice più vecchio.</div>
+        </div>`;
+    }
+    const left = (new Date(idx.expires) - Date.now()) / 86400000;
+    const validity = idx.expired ? '<span class="badge bg-red-lt">scaduto</span>'
+        : left < 30 ? `<span class="badge bg-orange-lt">scade tra ${Math.max(0, Math.floor(left))} giorni</span>` : '';
+    return `<div class="card mb-3">
+        <div class="card-header"><h3 class="card-title">Indice firmato n. ${idx.serial}</h3><div class="card-actions">${actions}</div></div>
+        <div class="card-body py-2 small text-secondary">
+            Firmato da <span class="font-monospace">${escapeHtml(idx.signed_by)}</span> · emesso il ${day(idx.issued_at)} ·
+            valido fino al ${day(idx.expires)} ${validity} · caricato da ${escapeHtml(idx.uploaded_by)} il ${fmtDate(idx.uploaded_at)}
+        </div>
+        <div class="table-responsive"><table class="table table-sm table-vcenter card-table">
+            <thead><tr><th>Release</th><th>Canale</th><th>Sicurezza</th><th>Vulnerabilità corrette</th><th>Pubblicata</th><th>Supportata fino al</th><th></th></tr></thead>
+            <tbody>${idx.releases.slice().reverse().map(r => `<tr class="${r.withdrawn ? 'text-muted' : ''}">
+                <td class="font-monospace">${escapeHtml(r.release_id)}</td>
+                <td>${channelBadge(r.channel)}</td>
+                <td>${SECURITY[r.security] ? `<span class="badge ${SECURITY[r.security][0]}">${SECURITY[r.security][1]}</span>` : '-'}</td>
+                <td class="small" title="${escapeHtml(r.fixes.map(f => `${f.id} (${f.component}, ${f.severity})`).join('\n'))}">${r.fixes.length || '-'}</td>
+                <td class="small">${day(r.published_at)}</td>
+                <td class="small">${day(r.supported_until)}</td>
+                <td>${r.withdrawn ? '<span class="badge bg-secondary-lt">ritirata</span>' : ''}</td>
+            </tr>`).join('') || '<tr><td colspan="7" class="text-muted">Indice vuoto</td></tr>'}</tbody>
+        </table></div>
+    </div>`;
+}
+
+async function fileB64(file) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(bin);
+}
+
 export async function render(container) {
     containerEl = container;
     const manage = checkPermission('manager.manage');
@@ -23,8 +78,9 @@ export async function render(container) {
         setPageActions(`<button class="btn btn-primary" ${actionAttrs('releaseUpload')}>
             <i class="ti ti-upload me-1"></i>Carica release</button>`);
     }
-    const rows = await apiGet('/releases');
+    const [rows, idx] = await Promise.all([apiGet('/releases'), apiGet('/releases/index')]);
     container.innerHTML = `
+        ${indexCard(idx, manage)}
         <div class="card">
             <div class="card-header"><h3 class="card-title">Release</h3>
                 <div class="card-actions text-muted small">File .release firmati (scripts/sign-release.sh). Una release
@@ -54,6 +110,34 @@ export async function render(container) {
 }
 
 registerActions({
+    indexDraft: async () => {
+        try {
+            const res = await apiFetch('/releases/index/draft');
+            if (!res.ok) throw new Error(_extractDetail(await res.json().catch(() => ({}))) || `HTTP ${res.status}`);
+            const url = URL.createObjectURL(await res.blob());
+            const a = Object.assign(document.createElement('a'), { href: url, download: 'index.draft.json' });
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            URL.revokeObjectURL(url);
+        } catch (e) { showToast(e.message, 'error'); }
+    },
+    indexUpload: () => {
+        formModal('Carica indice firmato', `
+            ${notice('info', '', [
+                ['ti-download', 'Esporta la bozza, controllala e firmala sulla macchina offline: <code>bash scripts/sign-index.sh index.draft.json chiave.pem</code>.'],
+                ['ti-shield-check', 'Il manager accetta solo un indice firmato da una chiave delle impostazioni, non scaduto e con serial maggiore dell\'attuale. Le istanze lo verificano con le proprie chiavi.']])}
+            ${field('index', 'index.json', { type: 'file', required: true, attrs: 'accept=".json"' })}
+            ${field('sig', 'index.json.sig', { type: 'file', required: true, attrs: 'accept=".sig"' })}`,
+        async (form) => {
+            const index = form.elements.index.files[0];
+            const sig = form.elements.sig.files[0];
+            if (!index || !sig) throw new Error('Scegli i due file');
+            const r = await apiPost('/releases/index', { index_b64: await fileB64(index), sig_b64: await fileB64(sig) });
+            showToast(`Indice n. ${r.serial} caricato`, 'success');
+            render(containerEl);
+        }, { submitText: 'Carica', icon: 'ti-upload' });
+    },
     releaseUpload: () => {
         formModal('Carica release', `
             ${notice('info', '', [
