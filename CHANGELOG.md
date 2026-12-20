@@ -8,6 +8,32 @@ All notable changes to MADMIN Manager. Versions follow [Semantic Versioning](htt
 
 Every block of work that is pushed bumps the version (`MANAGER_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. The manager is updated by rerunning `setup-manager.sh` from a checkout of the version (schema steps run at startup). The wire protocol has its own versioning (`docs/PROTOCOL.md`), the MADMIN instances theirs (MADMIN `CHANGELOG.md`).
 
+## [1.22.2] - 2026-12-20
+
+Security audit run-1 (v1.22.1) hardening. The audit found the manager strongly
+defensive: 0 confirmed findings, 2 needs_validation (both availability/low),
+plus hardening. Verified with `pytest tests/unit tests/db` (262 passed) + new
+regressions, and a live deploy smoke test on the manager test VM.
+
+### Security
+- **Availability (audit lead 1):** `record_addresses` now prunes the per-instance
+  `instance_address` history to `_MAX_HISTORY` (oldest non-current rows dropped),
+  so a managed instance can no longer grow the shared DB without bound or force an
+  ever-larger per-report re-read. Current rows are always kept.
+- **Availability (audit lead 2):** the OSV cache is now bounded — `_prune_osv_cache`
+  deletes `OsvQuery` rows not refreshed within `OSVQUERY_TTL` (7 days) after each
+  full scan, and `_targets` clips the distinct OSV target set per instance to
+  `_MAX_TARGETS`. A managed instance rotating fabricated package inventory can no
+  longer grow the cache/egress without end. (`Advisory`/`UbuntuVex` were already
+  bounded by real vuln-ids.)
+
+### Hardening
+- Operator password minimum raised from 8 to 12 characters (fleet control plane;
+  matches the MADMIN instance policy). Complexity rules unchanged.
+- nginx template adds `Strict-Transport-Security` (HSTS) to the response headers.
+- A `provisioning.enroll` API key may no longer be created with a default-route
+  allowed CIDR (`0.0.0.0/0` / `::/0`), which would void its required allowlist.
+
 ## [1.22.1] - 2026-12-13
 
 ### Docs

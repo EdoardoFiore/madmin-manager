@@ -110,7 +110,8 @@ def test_api_key_rate_limit(monkeypatch):
 
 @pytest.mark.parametrize("password, ok", [
     ("Short1!", False), ("alllowercase1!", False), ("NoDigits!!", False), ("NoSpecial12", False),
-    ("Good-Pass1", True), ("Another$Pass9", True),
+    ("Eleven1!Abc", False),   # complex but 11 chars: below the 12 minimum (audit hardening)
+    ("Good-Passw1!", True), ("Another$Pass9", True),
 ])
 def test_password_strength(password, ok):
     assert validate_password_strength(password)[0] is ok

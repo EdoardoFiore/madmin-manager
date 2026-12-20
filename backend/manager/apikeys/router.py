@@ -70,8 +70,18 @@ async def create_key(body: KeyCreate, request: Request, session: AsyncSession = 
     scope only from stated networks."""
     if (await session.execute(select(ApiKey).where(ApiKey.name == body.name))).first():
         raise HTTPException(409, "Esiste già una chiave con questo nome")
-    if "provisioning.enroll" in body.scopes and not body.allowed_cidrs:
-        raise HTTPException(400, "Una chiave con provisioning.enroll richiede le reti ammesse")
+    if "provisioning.enroll" in body.scopes:
+        if not body.allowed_cidrs:
+            raise HTTPException(400, "Una chiave con provisioning.enroll richiede le reti ammesse")
+        # A default-route CIDR voids the containment the required allowlist is meant
+        # to give this fleet-wide scope (security audit run-1, hardening).
+        import ipaddress
+        for c in (x.strip() for x in body.allowed_cidrs.split(",") if x.strip()):
+            try:
+                if ipaddress.ip_network(c, strict=False).prefixlen == 0:
+                    raise HTTPException(400, "provisioning.enroll non ammette una rete di default (0.0.0.0/0 o ::/0)")
+            except ValueError:
+                raise HTTPException(400, f"Rete non valida: {c}")
     await require_step_up(session, user, body.totp, request)
     key_id, secret, full = new_key()
     row = ApiKey(id=key_id, name=body.name, secret_hash=hash_secret(secret),

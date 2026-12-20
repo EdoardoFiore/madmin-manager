@@ -52,6 +52,16 @@ logger = logging.getLogger("madmin_manager.osv")
 API = "https://api.osv.dev/v1"
 BATCH = 500
 QUERY_MAX_AGE = timedelta(hours=6)    # dirty scans only: full scans always ask again
+# Upper bound on distinct OSV targets asked per instance per scan: the stored
+# inventory is capped per section (MAX_ITEMS) but without this a single report
+# could still drive tens of thousands of querybatch entries. Real hosts have far
+# fewer packages; fabricated churn is clipped. (security audit run-1, lead 2)
+_MAX_TARGETS = 8000
+# Cached OSV answers not refreshed within this age are pruned. A full scan
+# (<=FULL_INTERVAL) re-POSTs every current target and bumps queried_at, so only
+# keys no longer in any instance's inventory (e.g. fabricated-package churn) age
+# out — bounding the OsvQuery table. (security audit run-1, lead 2)
+OSVQUERY_TTL = timedelta(days=7)
 VEX_MAX_AGE = timedelta(hours=24)      # also fetched again as soon as an advisory of the CVE changes
 FULL_INTERVAL = timedelta(hours=6)
 LOOP_INTERVAL = 15   # an instance whose packages changed (an upgrade) is scanned within this
@@ -235,7 +245,9 @@ def _targets(instance: Instance, inventory: Dict[str, list]) -> List[Tuple[str, 
     for p in inventory.get("python") or []:
         if p.get("name") and p.get("version"):
             out.add(("python", "PyPI", p["name"], p["version"]))
-    return sorted(out)
+    # Clip the distinct-target set so one instance cannot drive unbounded OSV
+    # egress/work per scan (audit lead 2); real hosts are far below the cap.
+    return sorted(out)[:_MAX_TARGETS]
 
 
 async def _query(client: httpx.AsyncClient, keys: List[Tuple[str, str, str]],
@@ -667,6 +679,18 @@ async def scan(instance_ids: Optional[List[str]] = None, fresh: bool = False) ->
     return {"instances": len(instances), "findings": total, "packages": len(keys), "advisories": len(advisories)}
 
 
+async def _prune_osv_cache() -> None:
+    """Delete OsvQuery rows not refreshed within OSVQUERY_TTL (audit lead 2).
+    Keys still in some instance's inventory are re-queried (queried_at bumped) by
+    the full scan that just ran; stale fabricated keys age out and are removed."""
+    cutoff = datetime.utcnow() - OSVQUERY_TTL
+    async with async_session_maker() as session:
+        res = await session.execute(delete(OsvQuery).where(OsvQuery.queried_at < cutoff))
+        await session.commit()
+        if res.rowcount:
+            logger.info("OSV cache: pruned %d stale entries (> %s old)", res.rowcount, OSVQUERY_TTL)
+
+
 async def scan_task() -> None:
     """Instances whose inventory changed, every LOOP_INTERVAL; everything every
     FULL_INTERVAL or when asked (request_full), with fresh OSV answers."""
@@ -685,6 +709,7 @@ async def scan_task() -> None:
             state.update(last_scan_at=datetime.utcnow().isoformat(), last_error="")
             if full:
                 _last_full = datetime.utcnow()
+                await _prune_osv_cache()
             logger.info("OSV scan (%s): %s", "all" if full else f"{len(ids)} instances", res)
         except asyncio.CancelledError:
             raise

@@ -106,8 +106,8 @@ def validate_password_strength(password: str) -> Tuple[bool, str]:
     Returns:
         (True, "") if valid, (False, error_message) if invalid.
     """
-    if len(password) < 8:
-        return False, "La password deve essere di almeno 8 caratteri"
+    if len(password) < 12:
+        return False, "La password deve essere di almeno 12 caratteri"
     if not re.search(r'[A-Z]', password):
         return False, "La password deve contenere almeno una lettera maiuscola"
     if not re.search(r'[0-9]', password):

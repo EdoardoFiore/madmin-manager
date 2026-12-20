@@ -6,7 +6,7 @@ import logging
 from datetime import datetime
 from typing import Iterable, Optional, Tuple
 
-from sqlalchemy import delete, update
+from sqlalchemy import delete, func, update
 from sqlmodel import select
 
 from manager.models import (AgentCertificate, Command, Finding, Instance, InstanceAddress, InstanceInventory,
@@ -20,6 +20,13 @@ _MAX_FACTS = 64 * 1024
 # Interface addresses taken from one report: every new one is a history row
 # that stays, so a report must not be able to add thousands at a time
 _MAX_ADDRESSES = 64
+# Lifetime cap on the stored address history per instance. The per-report cap
+# above bounds a single report, but without this a managed instance could grow
+# its instance_address history in the shared DB without end (and make
+# record_addresses re-read an ever-larger set each report). Current rows (the
+# live set, ~_MAX_ADDRESSES + 1 source) are always kept; the oldest non-current
+# history beyond the cap is pruned. (security audit run-1, lead 1)
+_MAX_HISTORY = 512
 
 
 def _clip(value, n: int) -> str:
@@ -82,6 +89,28 @@ async def record_addresses(session, instance: Instance, source_ip: Optional[str]
             session.add(row)
     if source_ip:
         instance.last_ip = source_ip[:45]
+    await _prune_address_history(session, instance.id)
+
+
+async def _prune_address_history(session, instance_id: str) -> None:
+    """Keep the address history bounded per instance: never prune current rows,
+    delete the oldest non-current rows beyond _MAX_HISTORY (security audit lead 1)."""
+    await session.flush()   # make this report's new/flipped rows visible to the count
+    total = (await session.execute(
+        select(func.count()).select_from(InstanceAddress)
+        .where(InstanceAddress.instance_id == instance_id)
+    )).scalar_one()
+    if total <= _MAX_HISTORY:
+        return
+    # oldest non-current rows first; delete only enough to get back under the cap
+    victims = (await session.execute(
+        select(InstanceAddress.id)
+        .where(InstanceAddress.instance_id == instance_id, InstanceAddress.current == False)  # noqa: E712
+        .order_by(InstanceAddress.last_seen.asc())
+        .limit(total - _MAX_HISTORY)
+    )).scalars().all()
+    if victims:
+        await session.execute(delete(InstanceAddress).where(InstanceAddress.id.in_(victims)))
 
 
 def apply_facts(instance: Instance, facts: dict) -> None:
