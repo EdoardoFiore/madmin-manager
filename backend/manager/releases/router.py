@@ -125,7 +125,7 @@ async def get_index_draft(promote: Optional[str] = None, withdraw: Optional[str]
 class IndexUpload(BaseModel):
     # index.json and index.json.sig as signed, base64 (the exact bytes)
     index_b64: str = Field(max_length=1_500_000)
-    sig_b64: str = Field(max_length=2000)
+    sig_b64: str = Field(max_length=22000)      # up to protocol.SIG_MAX bytes (Ed25519 + ML-DSA)
 
 
 @router.post("/releases/index", status_code=201)

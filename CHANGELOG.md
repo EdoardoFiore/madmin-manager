@@ -8,6 +8,12 @@ All notable changes to MADMIN Manager. Versions follow [Semantic Versioning](htt
 
 Every block of work that is pushed bumps the version (`MANAGER_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. The manager is updated by rerunning `setup-manager.sh` from a checkout of the version (schema steps run at startup). The wire protocol has its own versioning (`docs/PROTOCOL.md`), the MADMIN instances theirs (MADMIN `CHANGELOG.md`).
 
+## [1.22.4] - 2026-12-21
+
+### Fixed
+
+- Upload of the signed index: an index signed with Ed25519 and ML-DSA was refused ("String should have at most 2000 characters"). The release uploaded with it stayed out of the index. The limit is now the one of the signature files, as for releases.
+
 ## [1.22.3] - 2026-12-21
 
 ### Changed

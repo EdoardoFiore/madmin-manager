@@ -69,3 +69,14 @@ def test_expired_after_issue_is_refused(key):
 
 def test_protocol_limits_shared():
     assert protocol.INDEX_VALIDITY_DAYS == 120 and protocol.RELEASE_CHANNELS == ("stable", "candidate")
+
+
+def test_upload_takes_a_hybrid_signature():
+    """An Ed25519 + ML-DSA signature file is over 4000 characters in base64:
+    the request accepts any signature file the check does (SIG_MAX)."""
+    import base64
+
+    from manager.agents import protocol
+    from manager.releases.router import IndexUpload
+    sig = base64.b64encode(b"x" * protocol.SIG_MAX).decode()
+    assert IndexUpload(index_b64="e30=", sig_b64=sig).sig_b64 == sig
