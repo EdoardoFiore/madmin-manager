@@ -163,3 +163,7 @@ sudo systemctl reload nginx                         # dopo server-cert
 ```
 
 Se cambiano nomi o IP del manager, aggiornare anche l'URL agent in **Impostazioni**.
+
+## Licenza
+
+[Apache License 2.0](LICENSE). Il software di terze parti in `frontend/assets/vendor/` mantiene la propria licenza: vedi [NOTICE](NOTICE).

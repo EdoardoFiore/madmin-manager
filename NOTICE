@@ -1,0 +1,15 @@
+MADMIN Manager
+Copyright 2026 The MADMIN Authors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party software included in frontend/assets/vendor/, each under the MIT
+License (the LICENSE file of its folder, or the header of its files):
+
+- Tabler 1.6.1, which includes Bootstrap
+  Copyright 2018-2026 The Tabler Authors
+  Copyright 2018-2026 codecalm.net Paweł Kuna
+- Tabler Icons 3.48.0, Copyright (c) 2020-2026 Paweł Kuna
+- ApexCharts 4.7.0, Copyright (c) 2018 ApexCharts
+- SortableJS 1.15.7, Copyright (c) 2019 All contributors to Sortable
+- Vanilla Calendar Pro 3.3.2, Copyright (c) 2024 Yury Uvarov
